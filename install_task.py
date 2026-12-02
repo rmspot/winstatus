@@ -85,7 +85,7 @@ def pythonw_exe():
 
 
 def schtasks(*args):
-    result = subprocess.run(["schtasks", *args], capture_output=True, text=True)
+    result = subprocess.run(["schtasks", *args], capture_output=True, text=True, errors="replace")
     if result.returncode != 0:
         print(f"schtasks {' '.join(args)} fallito:")
         print(result.stdout.strip())
@@ -101,7 +101,7 @@ def kill_agent_processes():
     )
     subprocess.run(
         ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
-        capture_output=True, text=True,
+        capture_output=True, text=True, errors="replace",
     )
 
 
