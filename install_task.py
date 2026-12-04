@@ -7,7 +7,7 @@
    di sessione (tasti/mouse/blocco) sulla porta 8451.
 
 L'interprete Python viene scelto tra i percorsi eseguibili da TUTTI gli
-utenti (Program Files, launcher pyw.exe in C:\Windows); se esiste solo un
+utenti (Program Files, launcher pyw.exe in C:\\Windows); se esiste solo un
 Python per-utente (AppData) l'installer concede automaticamente Lettura+
 Esecuzione su quella cartella (icacls), altrimenti le attività di altri
 utenti fallirebbero per "Accesso negato".
@@ -129,8 +129,8 @@ def find_runtime():
 
     Ordine di preferenza:
       1. pythonw.exe in Program Files             (visibile a tutti)
-      2. launcher pyw.exe in C:\Windows           (visibile a tutti)
-      3. launcher py.exe in C:\Windows            (visibile a tutti)
+      2. launcher pyw.exe in C:\\Windows          (visibile a tutti)
+      3. launcher py.exe in C:\\Windows           (visibile a tutti)
       4. pythonw.exe accanto all'interprete corrente (forse per-utente)
     """
     for pattern in (r"C:\Program Files\Python*\pythonw.exe",
