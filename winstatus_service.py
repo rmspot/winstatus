@@ -1,0 +1,315 @@
+#!/usr/bin/env python3
+"""winstatus-service: agente di SISTEMA (sessione 0) sempre attivo.
+
+Riporta coperchio, schermo e alimentazione dall'avvio di Windows, anche
+quando nessun utente ha ancora fatto l'accesso. Completa winstatus_agent.py
+(l'agente di sessione, porta 8451) che rileva input solo nella sessione
+interattiva. Il client check_status.py unisce le due fonti.
+
+Installato da install_task.py come attività SYSTEM con trigger al boot.
+"""
+
+import argparse
+import ctypes
+import json
+import os
+import socket
+import sys
+import threading
+import time
+from ctypes import wintypes
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+LID_GUID = "{BA3E0F4D-B817-4094-A2D1-D56379E6A0F3}"          # GUID_LIDSWITCH_STATE_CHANGE
+DISPLAY_GUID = "{6FE69556-704A-47A0-8F24-C28D936FDA47}"       # GUID_CONSOLE_DISPLAY_STATE
+
+WM_POWERBROADCAST = 0x0218
+PBT_POWERSETTINGCHANGE = 0x8013
+
+DISCOVERY_PORT = 8451
+DISCOVERY_PING = b"WINSTATUS_DISCOVER_V1"
+HTTP_PORT = 8450
+STATE_DIR = os.path.join(os.environ.get("PROGRAMDATA", r"C:\ProgramData"), "winstatus-agent")
+
+
+def utcnow():
+    return datetime.now(timezone.utc).isoformat()
+
+
+class State:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.lid_closed = None
+        self.lid_updated = None
+        self.display_state = None  # "on" | "off" | "dim"
+        self.display_updated = None
+        self._load()
+
+    def _load(self):
+        path = os.path.join(STATE_DIR, "service_state.json")
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            with self.lock:
+                self.lid_closed = data.get("lid_closed")
+                self.lid_updated = data.get("lid_updated")
+                self.display_state = data.get("display_state")
+                self.display_updated = data.get("display_updated")
+        except (OSError, ValueError):
+            pass
+
+    def _save(self):
+        try:
+            os.makedirs(STATE_DIR, exist_ok=True)
+            with self.lock:
+                data = {
+                    "lid_closed": self.lid_closed,
+                    "lid_updated": self.lid_updated,
+                    "display_state": self.display_state,
+                    "display_updated": self.display_updated,
+                }
+            with open(os.path.join(STATE_DIR, "service_state.json"), "w", encoding="utf-8") as fh:
+                json.dump(data, fh)
+        except OSError:
+            pass
+
+    def set_lid(self, closed):
+        with self.lock:
+            self.lid_closed = bool(closed)
+            self.lid_updated = utcnow()
+        self._save()
+
+    def set_display(self, value):
+        with self.lock:
+            self.display_state = value
+            self.display_updated = utcnow()
+        self._save()
+
+
+def user_logged_in():
+    """True se c'è una sessione utente attiva sulla console."""
+    kernel32 = ctypes.windll.kernel32
+    kernel32.WTSGetActiveConsoleSessionId.restype = wintypes.DWORD
+    return kernel32.WTSGetActiveConsoleSessionId() != 0xFFFFFFFF
+
+
+def battery_info():
+    class SYSTEM_POWER_STATUS(ctypes.Structure):
+        _fields_ = [
+            ("ACLineStatus", ctypes.c_byte),
+            ("BatteryFlag", ctypes.c_byte),
+            ("BatteryLifePercent", ctypes.c_byte),
+            ("Reserved0", ctypes.c_byte),
+            ("BatteryLifeTime", ctypes.c_uint32),
+            ("BatteryFullLifeTime", ctypes.c_uint32),
+        ]
+
+    sps = SYSTEM_POWER_STATUS()
+    if not ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(sps)):
+        return None
+    return {"ac_plugged": bool(sps.ACLineStatus), "battery_percent": sps.BatteryLifePercent}
+
+
+def power_window_thread(state):
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+
+    WNDPROC = ctypes.WINFUNCTYPE(
+        ctypes.c_ssize_t, wintypes.HWND, ctypes.c_uint, wintypes.WPARAM, wintypes.LPARAM
+    )
+
+    class POWERBROADCAST_SETTING(ctypes.Structure):
+        _fields_ = [
+            ("PowerSetting", ctypes.GUID),
+            ("DataLength", wintypes.DWORD),
+            ("Data", ctypes.c_ubyte * 1),
+        ]
+
+    class WNDCLASSW(ctypes.Structure):
+        _fields_ = [
+            ("style", wintypes.UINT),
+            ("lpfnWndProc", WNDPROC),
+            ("cbClsExtra", ctypes.c_int),
+            ("cbWndExtra", ctypes.c_int),
+            ("hInstance", wintypes.HINSTANCE),
+            ("hIcon", wintypes.HICON),
+            ("hCursor", ctypes.c_void_p),
+            ("hbrBackground", wintypes.HBRUSH),
+            ("lpszMenuName", wintypes.LPCWSTR),
+            ("lpszClassName", wintypes.LPCWSTR),
+        ]
+
+    def wndproc(hwnd, msg, wparam, lparam):
+        if msg == WM_POWERBROADCAST and wparam == PBT_POWERSETTINGCHANGE:
+            setting = ctypes.cast(lparam, ctypes.POINTER(POWERBROADCAST_SETTING)).contents
+            guid = str(setting.PowerSetting).upper()
+            value = setting.Data[0]
+            if guid == LID_GUID:
+                state.set_lid(bool(value))
+            elif guid == DISPLAY_GUID:
+                state.set_display({0: "off", 1: "on", 2: "dim"}.get(value))
+        return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+    proc_ref = WNDPROC(wndproc)
+    hinstance = kernel32.GetModuleHandleW(None)
+    wc = WNDCLASSW()
+    wc.lpfnWndProc = proc_ref
+    wc.hInstance = hinstance
+    wc.lpszClassName = "WinStatusServiceWnd"
+    if not user32.RegisterClassW(ctypes.byref(wc)):
+        return
+    hwnd = user32.CreateWindowExW(
+        0, wc.lpszClassName, "WinStatusService", 0,
+        0, 0, 0, 0, None, None, hinstance, None,
+    )
+    if not hwnd:
+        return
+    for guid_str in (LID_GUID, DISPLAY_GUID):
+        user32.RegisterPowerSettingNotification(
+            hwnd, ctypes.byref(ctypes.GUID(guid_str)), 0
+        )
+    msg = wintypes.MSG()
+    while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+        user32.TranslateMessage(ctypes.byref(msg))
+        user32.DispatchMessageW(ctypes.byref(msg))
+
+
+def discovery_thread():
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+    try:
+        sock.bind(("", DISCOVERY_PORT))
+    except OSError:
+        return
+    while True:
+        try:
+            data, addr = sock.recvfrom(1024)
+            if data == DISCOVERY_PING:
+                reply = json.dumps({"hostname": socket.gethostname(), "port": HTTP_PORT})
+                sock.sendto(reply.encode("utf-8"), addr)
+        except OSError:
+            continue
+
+
+def build_status(state):
+    with state.lock:
+        return {
+            "hostname": socket.gethostname(),
+            "timestamp": utcnow(),
+            "role": "service",
+            "lid": {"closed": state.lid_closed, "updated": state.lid_updated},
+            "display": {"state": state.display_state, "updated": state.display_updated},
+            "user_logged_in": user_logged_in(),
+            "session_locked": None,
+            "input": None,
+            "power": battery_info(),
+        }
+
+
+HTML_PAGE = """<!DOCTYPE html>
+<html lang="it"><head><meta charset="utf-8">
+<meta http-equiv="refresh" content="2">
+<title>Stato laptop (servizio di sistema)</title>
+<style>
+body{{font-family:Segoe UI,sans-serif;background:#111;color:#eee;max-width:480px;margin:40px auto}}
+h1{{font-size:1.2em}} td{{padding:6px 14px}} tr:nth-child(odd){{background:#1c1c1c}}
+.ok{{color:#7C6}} .bad{{color:#e66}} .mid{{color:#ec6}}
+</style></head><body>
+<h1>Stato di {hostname} <small style="color:#777">(servizio di sistema)</small></h1>
+<table>
+<tr><td>Coperchio</td><td class="{lid_cls}">{lid}</td></tr>
+<tr><td>Schermo</td><td class="{disp_cls}">{display}</td></tr>
+<tr><td>Utente connesso</td><td>{user}</td></tr>
+<tr><td>Alimentazione</td><td>{power}</td></tr></table>
+<p style="color:#777">Input (tasti/mouse) è disponibile solo con l'agente di sessione sulla porta 8451.</p>
+<p style="color:#777">Aggiornamento ogni 2 s &middot; {ts}</p>
+</body></html>"""
+
+
+def render_html(status):
+    lid = status["lid"]["closed"]
+    display = status["display"]["state"]
+    return HTML_PAGE.format(
+        hostname=status["hostname"],
+        lid="chiuso" if lid else ("aperto" if lid is not None else "sconosciuto"),
+        lid_cls="bad" if lid else ("ok" if lid is not None else "mid"),
+        display={"on": "acceso", "off": "spento", "dim": "attenuato"}.get(display, "sconosciuto"),
+        disp_cls={"on": "ok", "off": "bad"}.get(display, "mid"),
+        user="sì" if status["user_logged_in"] else "no",
+        power=("rete" if status["power"] and status["power"]["ac_plugged"] else "batteria") if status["power"] else "n/d",
+        ts=status["timestamp"],
+    )
+
+
+class Handler(BaseHTTPRequestHandler):
+    token = None
+
+    def do_GET(self):
+        if self.token:
+            supplied = None
+            if "X-Token" in self.headers:
+                supplied = self.headers["X-Token"]
+            elif "?" in self.path:
+                from urllib.parse import parse_qs, urlparse
+                supplied = parse_qs(urlparse(self.path).query).get("token", [None])[0]
+            if supplied != self.token:
+                self.send_error(403)
+                return
+
+        status = build_status(STATE)
+        body = json.dumps(status, ensure_ascii=False).encode("utf-8")
+        path = self.path.split("?")[0]
+        if path == "/status" or self.headers.get("Accept", "").startswith("application/json"):
+            ctype = "application/json; charset=utf-8"
+        else:
+            body = render_html(status).encode("utf-8")
+            ctype = "text/html; charset=utf-8"
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, fmt, *args):
+        pass
+
+
+STATE = None
+
+
+def main():
+    global STATE
+    parser = argparse.ArgumentParser(description="Servizio stato laptop (sessione 0)")
+    parser.add_argument("--port", type=int, default=HTTP_PORT)
+    parser.add_argument("--token", default=None)
+    args = parser.parse_args()
+
+    if os.name != "nt":
+        print("Questo servizio funziona solo su Windows.", file=sys.stderr)
+        raise SystemExit(1)
+
+    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        probe.bind(("0.0.0.0", args.port))
+    except OSError:
+        print(f"winstatus-service è già in esecuzione sulla porta {args.port}, esco.")
+        return 0
+    finally:
+        probe.close()
+
+    STATE = State()
+    threading.Thread(target=power_window_thread, args=(STATE,), daemon=True).start()
+    threading.Thread(target=discovery_thread, daemon=True).start()
+
+    Handler.token = args.token
+    server = ThreadingHTTPServer(("0.0.0.0", args.port), Handler)
+    print(f"winstatus-service in ascolto su 0.0.0.0:{args.port} ({socket.gethostname()})")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        server.shutdown()
+
+
+if __name__ == "__main__":
+    main()

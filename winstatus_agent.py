@@ -292,6 +292,7 @@ def build_status(state):
     return {
         "hostname": socket.gethostname(),
         "timestamp": utcnow(),
+        "role": "session",
         "lid": {"closed": lid_closed, "updated": lid_updated},
         "display": {"state": display_state, "updated": display_updated},
         "session_locked": session_locked(),

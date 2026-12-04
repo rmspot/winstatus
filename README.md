@@ -7,52 +7,53 @@ Sai in tempo reale se un altro laptop sulla stessa rete ha:
 3. **tasti premuti** di recente (hook tastiera a basso livello, solo il *tempo* dell'ultimo tasto — mai il contenuto)
 4. **mouse mosso o tasti premuti** (polling cursore + `GetLastInputInfo`)
 
-In più: sessione bloccata (Win+L), alimentazione rete/batteria, inattività.
-L'agente espone anche una pagina web raggiungibile dal browser:
-`http://IP-DEL-LAPTOP:8450/` (si aggiorna ogni 2 secondi).
+In più: sessione bloccata (Win+L), utente connesso sì/no, alimentazione rete/batteria,
+inattività. Il client unisce automaticamente le due componenti qui sotto.
 
 ## Com'è fatto
 
-| File | Dove gira | A cosa serve |
-|---|---|---|
-| `winstatus_agent.py` | laptop **monitorato** (Windows) | server HTTP: pubblica lo stato su `0.0.0.0:8450` |
-| `watchdog.py` | laptop monitorato | supervisore: riavvia l'agente se crasha (backoff 2→60 s) |
-| `install_task.py` | laptop monitorato | registra l'attività pianificata (avvio per qualsiasi utente + riavvio automatico) |
-| `check_status.py` | qualsiasi laptop (solo Python stdlib) | client: interroga l'agente |
-| `start_agent.bat` | laptop monitorato | avvio manuale senza finestra console |
-| `setup_firewall.bat` | laptop monitorato | apre le porte 8450/TCP e 8451/UDP (rete privata) |
+| Componente | Dove gira | Porta | A cosa serve |
+|---|---|---|---|
+| `winstatus_service.py` | laptop **monitorato**, attività SYSTEM al **boot** (sessione 0) | TCP 8450 | coperchio, schermo, alimentazione, utente connesso — **attivo anche alla schermata di login** |
+| `winstatus_agent.py` | laptop monitorato, all'**accesso di qualsiasi utente** | TCP 8451 | tasti, mouse, blocco sessione (richiede la sessione interattiva) |
+| `watchdog.py` | laptop monitorato | — | riavvia l'agente di sessione se crasha (backoff 2→60 s) |
+| `install_task.py` | laptop monitorato | — | registra entrambe le attività + riavvio automatico |
+| `check_status.py` | qualsiasi laptop (solo Python stdlib) | — | client: interroga 8450+8451 e unisce i risultati |
+| `setup_firewall.bat` | laptop monitorato | — | apre le porte 8450-8451/TCP e 8451/UDP (rete privata) |
+
+Perché due componenti: la lettura di tasti e mouse è possibile solo nella
+sessione interattiva di un utente; coperchio e schermo si possono leggere
+anche da servizio di sistema, prima che qualcuno faccia l'accesso.
 
 ## Installazione sul laptop monitorato (Windows)
 
 1. Installa **Python 3.9+** da [python.org](https://www.python.org/downloads/) spuntando *"Add python.exe to PATH"*.
 2. Copia i file in una cartella, ad esempio `C:\winstatus`.
-3. Esegui **`setup_firewall.bat`** come amministratore (clic destro → *Esegui come amministratore*).
-4. Avvio automatico permanente — in un terminale **come amministratore**:
+3. Esegui **`setup_firewall.bat`** come amministratore.
+4. In un terminale **come amministratore**:
 
    ```bat
    cd C:\winstatus
    python install_task.py
    ```
 
-   Crea l'attività pianificata **WinStatusAgent** che:
-   - parte all'accesso di **qualsiasi utente** (nessuna finestra visibile);
-   - viene riavviata entro 1 minuto dall'Utilità di pianificazione se il watchdog crasha;
-   - il watchdog a sua volta riavvia l'agente con backoff (2 s → 60 s) se il processo si chiude;
-   - se l'agente è già attivo, le nuove istanze escono subito (controllo sulla porta).
+   Crea due attività pianificate:
+   - **WinStatusAgentCore** — parte al boot come SYSTEM, 20 s dopo l'avvio;
+   - **WinStatusAgent** — parte all'accesso di qualsiasi utente;
+   - entrambe vengono riavviate entro 1 minuto se crashano (il watchdog
+     interno usa inoltre backoff 2 s → 60 s); le istanze doppie escono subito.
 
-   I parametri opzionali vengono passati all'agente: `python install_task.py --token "frase segreta"`.
+   Parametri opzionali passati a entrambe: `python install_task.py --token "frase segreta"`.
    Rimozione: `python install_task.py --uninstall`.
 
-5. Prova manuale (senza attività pianificata): `python winstatus_agent.py` oppure `start_agent.bat`.
-6. Alternativa senza permessi amministratore (avvio automatico solo per l'utente
-   corrente, senza riavvio dell'Utilità di pianificazione): `Win+R` →
-   `shell:startup` → invio → copia dentro un collegamento a `start_agent.bat`.
+5. Aggiornamento di una vecchia installazione: `git pull` poi
+   `python install_task.py` di nuovo (sovrascrive le attività).
 
 ## Uso dall'altro laptop
 
 ```bash
-python check_status.py --discover               # trova automaticamente i laptop con l'agente
-python check_status.py 192.168.1.50             # stato del laptop con quell'IP
+python check_status.py --discover               # trova automaticamente i laptop con winstatus
+python check_status.py 192.168.1.50             # stato completo (unisce servizio + sessione)
 python check_status.py 192.168.1.50 --watch 2   # aggiorna ogni 2 s
 python check_status.py 192.168.1.50 --window 10 # "premuti/attivo" = ultimi 10 s
 python check_status.py 192.168.1.50 --token "frase segreta"
@@ -64,6 +65,7 @@ Esempio di output:
 Host                : DESKTOP-ABC123
 1) Coperchio        : aperto
 2) Schermo          : acceso
+   Utente connesso  : sì
    Sessione bloccata: no
 3) Tasti            : non premuti da 2 min fa
 4) Mouse o tastiera : inattivo da 2 min fa
@@ -72,7 +74,9 @@ Host                : DESKTOP-ABC123
 Alimentazione       : rete (100%)
 ```
 
-Oppure apri nel browser: `http://192.168.1.50:8450/`
+Pagine web (aggiornamento ogni 2 s):
+- `http://IP:8450/` — coperchio/schermo/alimentazione (sempre disponibile)
+- `http://IP:8451/` — input tasto/mouse (solo dopo l'accesso utente)
 
 ## Note importanti
 
@@ -80,24 +84,20 @@ Oppure apri nel browser: `http://192.168.1.50:8450/`
   chiusura del coperchio, il laptop smette di rispondere alla rete. Per
   monitorarlo a coperchio chiuso imposta *Impostazioni → Sistema →
   Alimentazione → "Alla chiusura del coperchio: Non eseguire alcuna azione"*.
+- **Prima dell'accesso utente**: coperchio, schermo e alimentazione sono
+  comunque visibili (servizio di sistema sulla 8450); tasti/mouse risultano
+  "n/d" finché un utente non accede (limite di Windows, non del tool).
 - **Stato iniziale**: coperchio e schermo si aggiornano per evento; l'ultimo
-  stato noto viene salvato in `%LOCALAPPDATA%\winstatus-agent\state.json`.
-  Se non è mai arrivato un evento, "coperchio" resta "sconosciuto" finché
-  non viene aperto/chiuso una volta.
-- **Permessi**: l'agente deve girare nella sessione utente normale (l'attività
-  pianificata lo fa). L'hook tastiera non legge *cosa* digiti, solo *quando*
-  viene premuto un tasto.
+  stato noto resta salvato (`%PROGRAMDATA%\winstatus-agent\service_state.json`
+  per il servizio, `%LOCALAPPDATA%\winstatus-agent\state.json` per l'agente).
+- **Permessi**: l'agente di sessione gira come utente normale; l'hook tastiera
+  non legge *cosa* digiti, solo *quando* viene premuto un tasto.
 - **Sicurezza**: pensato per la rete di casa; usa `--token` se sulla LAN ci
   sono altri dispositivi. Le porte sono aperte solo per il profilo di rete
   *privata*.
-- Se il client risponde *"il laptop è spento, in sospensione o l'agente non
-  gira?"* → probabilmente il laptop è in sospensione o l'agente non è avviato.
 - **Log e diagnostica**: `%LOCALAPPDATA%\winstatus-agent\watchdog.log`
-  registra ogni avvio/riavvio (ultime 200 righe). Verifica dell'attività:
-  `schtasks /Query /TN WinStatusAgent /V`.
-- **Limiti dell'avvio automatico**: l'agente parte al primo accesso utente,
-  non prima: la lettura di tasti e mouse richiede la sessione interattiva.
-  Prima di un accesso lo stato non è raggiungibile dalla rete.
-- **Cambio utente rapido**: l'agente segue la sessione in cui è partito per
-  primo; con cambio utente rapido i dati di input si riferiscono alla prima
-  sessione.
+  (agente di sessione, ultime 200 righe). Verifica attività:
+  `schtasks /Query /TN WinStatusAgentCore /V` e `schtasks /Query /TN WinStatusAgent /V`.
+- **Cambio utente rapido**: l'agente di sessione segue la sessione in cui è
+  partito per primo; con cambio utente rapido i dati di input si riferiscono
+  alla prima sessione.
