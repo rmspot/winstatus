@@ -2,11 +2,12 @@
 """Supervisore di winstatus_agent.py: riavvia l'agente se crasha o viene chiuso.
 
 Usato dall'attività pianificata (install_task.py) ma funziona anche da solo:
-    python watchdog.py [--port 8450] [--token ...]
+    python watchdog.py [--port 8451] [--token ...]
 
 Log: %LOCALAPPDATA%\\winstatus-agent\\watchdog.log
 """
 
+import glob
 import os
 import subprocess
 import sys
@@ -17,6 +18,12 @@ LOG_MAX_LINES = 200
 
 
 def pythonw_exe():
+    """Interprete windowless: preferisce un Python visibile a tutti gli utenti."""
+    for pattern in (r"C:\Program Files\Python*\pythonw.exe",
+                    r"C:\Program Files (x86)\Python*\pythonw.exe"):
+        matches = glob.glob(pattern)
+        if matches:
+            return max(matches)
     exe = sys.executable
     candidate = os.path.join(os.path.dirname(exe), "pythonw.exe")
     return candidate if os.path.exists(candidate) else exe
@@ -48,15 +55,15 @@ def main():
         return 2
 
     cmd = [pythonw_exe(), AGENT] + sys.argv[1:]
-    log_dir_path = os.path.dirname(AGENT)
+    here = os.path.dirname(AGENT)
     backoff = 2.0
     log(f"watchdog avviato, comando: {' '.join(cmd)}")
 
     while True:
-        log(f"avvio agente")
+        log("avvio agente")
         started = time.time()
         try:
-            proc = subprocess.Popen(cmd, cwd=log_dir_path)
+            proc = subprocess.Popen(cmd, cwd=here)
             code = proc.wait()
         except Exception as exc:
             code = -1

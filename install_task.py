@@ -6,6 +6,12 @@
 2. WinStatusAgent       — all'ACCESSO di QUALSIASI utente: watchdog + agente
    di sessione (tasti/mouse/blocco) sulla porta 8451.
 
+L'interprete Python viene scelto tra i percorsi eseguibili da TUTTI gli
+utenti (Program Files, launcher pyw.exe in C:\Windows); se esiste solo un
+Python per-utente (AppData) l'installer concede automaticamente Lettura+
+Esecuzione su quella cartella (icacls), altrimenti le attività di altri
+utenti fallirebbero per "Accesso negato".
+
 Riavvio automatico: se un watchdog crasha, Utilità di pianificazione lo
 riavvia entro 1 minuto (fino a 999 volte); il watchdog riavvia l'agente
 con backoff (2 s → 60 s).
@@ -17,6 +23,7 @@ Uso (da un terminale ESEGUIRO COME AMMINISTRATORE):
 """
 
 import ctypes
+import glob
 import os
 import subprocess
 import sys
@@ -27,6 +34,7 @@ WATCHDOG = os.path.join(HERE, "watchdog.py")
 SERVICE = os.path.join(HERE, "winstatus_service.py")
 USERS_GROUP_SID = "S-1-5-32-545"
 SYSTEM_SID = "S-1-5-18"
+EVERYONE_RX = "*S-1-1-0:(OI)(CI)RX"
 
 SETTINGS = """    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
     <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
@@ -58,7 +66,7 @@ CORE_XML = """<?xml version="1.0" encoding="UTF-16"?>
   <Actions Context="Author">
     <Exec>
       <Command>{pythonw}</Command>
-      <Arguments>"{service}"{extra}</Arguments>
+      <Arguments>{prefix}"{service}"{extra}</Arguments>
       <WorkingDirectory>{here}</WorkingDirectory>
     </Exec>
   </Actions>
@@ -84,7 +92,7 @@ SESSION_XML = """<?xml version="1.0" encoding="UTF-16"?>
   <Actions Context="Author">
     <Exec>
       <Command>{pythonw}</Command>
-      <Arguments>"{watchdog}" --port 8451{extra}</Arguments>
+      <Arguments>{prefix}"{watchdog}" --port 8451{extra}</Arguments>
       <WorkingDirectory>{here}</WorkingDirectory>
     </Exec>
   </Actions>
@@ -111,10 +119,43 @@ def elevate():
     sys.exit(0)
 
 
-def pythonw_exe():
+def in_user_profile(path):
+    profile = os.environ.get("USERPROFILE", r"C:\Users")
+    return os.path.abspath(path).lower().startswith(os.path.abspath(profile).lower())
+
+
+def find_runtime():
+    """Ritorna (interprete, argomenti_pre, per_utente).
+
+    Ordine di preferenza:
+      1. pythonw.exe in Program Files             (visibile a tutti)
+      2. launcher pyw.exe in C:\Windows           (visibile a tutti)
+      3. launcher py.exe in C:\Windows            (visibile a tutti)
+      4. pythonw.exe accanto all'interprete corrente (forse per-utente)
+    """
+    for pattern in (r"C:\Program Files\Python*\pythonw.exe",
+                    r"C:\Program Files (x86)\Python*\pythonw.exe"):
+        matches = glob.glob(pattern)
+        if matches:
+            return max(matches), [], False
+    if os.path.exists(r"C:\Windows\pyw.exe"):
+        return r"C:\Windows\pyw.exe", ["-3"], False
+    if os.path.exists(r"C:\Windows\py.exe"):
+        return r"C:\Windows\py.exe", ["-3"], False
     exe = sys.executable
     candidate = os.path.join(os.path.dirname(exe), "pythonw.exe")
-    return candidate if os.path.exists(candidate) else exe
+    if not os.path.exists(candidate):
+        candidate = exe
+    return candidate, [], in_user_profile(candidate)
+
+
+def grant_execute_to_everyone(runtime_dir):
+    """Concede Lettura+Esecuzione a Everyone su un Python installato per-utente."""
+    result = subprocess.run(
+        ["icacls", runtime_dir, "/grant", EVERYONE_RX, "/T", "/Q"],
+        capture_output=True, text=True, errors="replace",
+    )
+    return result.returncode == 0
 
 
 def schtasks(*args):
@@ -159,19 +200,40 @@ def uninstall():
 
 
 def install(extra_args):
-    pythonw = pythonw_exe()
     if not os.path.exists(WATCHDOG) or not os.path.exists(SERVICE):
         print(f"watchdog.py o winstatus_service.py non trovati in {HERE}")
         sys.exit(1)
     extra = (" " + " ".join(extra_args)) if extra_args else ""
 
+    pythonw, prefix_args, per_user = find_runtime()
+    prefix = ""
+    if prefix_args:
+        prefix = " ".join(prefix_args) + " "
+
+    print(f"Interprete selezionato: {pythonw}")
+    if in_user_profile(HERE):
+        print(f"ATTENZIONE: gli script sono in {HERE}, dentro un profilo utente: gli")
+        print("altri utenti potrebbero non poterli leggere. Meglio spostare la cartella in C:\\winstatus.")
+    if per_user:
+        print(f"Python per-utente rilevato ({pythonw}): altri utenti non potrebbero eseguirlo.")
+        print(f"Concedo Lettura+Esecuzione a Everyone su {os.path.dirname(pythonw)} ...")
+        if grant_execute_to_everyone(os.path.dirname(pythonw)):
+            print("Permessi concessi: le attività funzioneranno per qualsiasi utente.")
+            print("Consiglio comunque di installare Python per tutti gli utenti, ad esempio:")
+            print("  winget install Python.Python.3.12 --scope machine")
+        else:
+            print("ERRORE: concessione permessi fallita. Installa Python per tutti gli utenti:")
+            print("  winget install Python.Python.3.12 --scope machine")
+            print("poi rilancia questo script.")
+            sys.exit(1)
+
     ok_core = create_task("WinStatusAgentCore", CORE_XML.format(
         system_sid=SYSTEM_SID, settings=SETTINGS,
-        pythonw=pythonw, service=SERVICE, extra=extra, here=HERE,
+        pythonw=pythonw, prefix=prefix, service=SERVICE, extra=extra, here=HERE,
     ))
     ok_sess = create_task("WinStatusAgent", SESSION_XML.format(
         group_sid=USERS_GROUP_SID, settings=SETTINGS,
-        pythonw=pythonw, watchdog=WATCHDOG, extra=extra, here=HERE,
+        pythonw=pythonw, prefix=prefix, watchdog=WATCHDOG, extra=extra, here=HERE,
     ))
     if not (ok_core or ok_sess):
         sys.exit(1)
