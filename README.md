@@ -6,6 +6,9 @@ Sai in tempo reale se un altro laptop sulla stessa rete ha:
 2. **lo schermo spento** (evento `GUID_CONSOLE_DISPLAY_STATE`: acceso / spento / attenuato)
 3. **tasti premuti** di recente (hook tastiera a basso livello, solo il *tempo* dell'ultimo tasto — mai il contenuto)
 4. **mouse mosso o tasti premuti** (polling cursore + `GetLastInputInfo`)
+5. **tabella delle applicazioni utente attive** con stato (ridotta a icona / finestra /
+   ingrandita / fullscreen) e **applicazione con il focus** (EnumWindows + DWM)
+6. **utente corrente** connesso (nome utente Windows)
 
 In più: sessione bloccata (Win+L), utente connesso sì/no, alimentazione rete/batteria,
 inattività. Il client unisce automaticamente le due componenti qui sotto.
@@ -58,6 +61,10 @@ python check_status.py 192.168.1.50 --watch 2   # aggiorna ogni 2 s
 python check_status.py 192.168.1.50 --window 10 # "premuti/attivo" = ultimi 10 s
 python check_status.py 192.168.1.50 --token "frase segreta"
 ```
+
+La tabella delle finestre mostra (per l'agente di sessione, porta 8451):
+stato, eseguibile e titolo; per privacy puoi avviare l'agente con `--hide-titles`
+(es. `python install_task.py --hide-titles`) per pubblicare solo app e stato.
 
 Esempio di output:
 

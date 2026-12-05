@@ -10,6 +10,7 @@ Avvio:  python winstatus_agent.py [--port 8450] [--token SEGRETO]
 
 import argparse
 import ctypes
+import html
 import json
 import os
 import socket
@@ -146,6 +147,162 @@ def battery_info():
     if not ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(sps)):
         return None
     return {"ac_plugged": bool(sps.ACLineStatus), "battery_percent": sps.BatteryLifePercent}
+
+
+# ------------------------------------------------------------------ finestre
+GWL_EXSTYLE = -20
+WS_EX_TOOLWINDOW = 0x00000080
+WS_EX_APPWINDOW = 0x00040000
+DWMWA_CLOAKED = 14
+MONITOR_DEFAULTTONEAREST = 2
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+SKIP_CLASSES = {
+    "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Progman", "WorkerW",
+    "NotifyIconOverflowWindow", "Windows.UI.Core.CoreWindow",
+    "SysListView32", "ShellDLL_DefView", "XamlExplorerHostIslandWindow",
+}
+HIDE_TITLES = False
+
+
+class MONITORINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("rcMonitor", wintypes.RECT),
+        ("rcWork", wintypes.RECT),
+        ("dwFlags", wintypes.DWORD),
+    ]
+
+
+def _setup_window_api():
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    dwmapi = ctypes.windll.dwmapi
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.IsIconic.argtypes = [wintypes.HWND]
+    user32.IsZoomed.argtypes = [wintypes.HWND]
+    user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+    user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+    user32.MonitorFromWindow.restype = wintypes.HMONITOR
+    user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(MONITORINFO)]
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    dwmapi.DwmGetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.QueryFullProcessImageNameW.argtypes = [
+        wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)
+    ]
+
+
+def _window_exe(kernel32, hwnd):
+    user32 = ctypes.windll.user32
+    pid = wintypes.DWORD(0)
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    if not pid.value:
+        return pid.value, None
+    exe = None
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
+    if handle:
+        buf = ctypes.create_unicode_buffer(1024)
+        size = wintypes.DWORD(1024)
+        if kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+            exe = os.path.basename(buf.value)
+        kernel32.CloseHandle(handle)
+    return pid.value, exe
+
+
+def get_username():
+    advapi32 = ctypes.windll.advapi32
+    buf = ctypes.create_unicode_buffer(257)
+    size = wintypes.DWORD(257)
+    if advapi32.GetUserNameW(buf, ctypes.byref(size)):
+        return buf.value
+    return None
+
+
+def enumerate_windows(hide_titles=False):
+    """Finestre utente visibili: applicazione, titolo, stato (fullscreen/maximized/normal/minimized), focus."""
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    dwmapi = ctypes.windll.dwmapi
+    _setup_window_api()
+    foreground = user32.GetForegroundWindow()
+    rows = []
+
+    def classify(hwnd, rect):
+        if hwnd == foreground:
+            return "fullscreen" if _is_fullscreen(hwnd, rect) else "focused"
+        if user32.IsIconic(hwnd):
+            return "minimized"
+        if _is_fullscreen(hwnd, rect):
+            return "fullscreen"
+        if user32.IsZoomed(hwnd):
+            return "maximized"
+        return "normal"
+
+    def _is_fullscreen(hwnd, rect):
+        monitor = user32.MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
+        mi = MONITORINFO()
+        mi.cbSize = ctypes.sizeof(mi)
+        if monitor and user32.GetMonitorInfoW(monitor, ctypes.byref(mi)):
+            m = mi.rcMonitor
+            return (rect.left, rect.top, rect.right, rect.bottom) == (m.left, m.top, m.right, m.bottom)
+        return False
+
+    WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def on_window(hwnd, lparam):
+        try:
+            if not user32.IsWindowVisible(hwnd):
+                return True
+            cloaked = wintypes.DWORD(0)
+            dwmapi.DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED,
+                                         ctypes.byref(cloaked), ctypes.sizeof(cloaked))
+            if cloaked.value:
+                return True
+            cls = ctypes.create_unicode_buffer(256)
+            user32.GetClassNameW(hwnd, cls, 256)
+            if cls.value in SKIP_CLASSES:
+                return True
+            exstyle = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+            if (exstyle & WS_EX_TOOLWINDOW) and not (exstyle & WS_EX_APPWINDOW):
+                return True
+            length = user32.GetWindowTextLengthW(hwnd)
+            title = ""
+            if length > 0:
+                buf = ctypes.create_unicode_buffer(length + 1)
+                user32.GetWindowTextW(hwnd, buf, length + 1)
+                title = buf.value
+            if not title and not (exstyle & WS_EX_APPWINDOW):
+                return True
+            rect = wintypes.RECT()
+            if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+                return True
+            if rect.right - rect.left <= 0 or rect.bottom - rect.top <= 0:
+                return True
+            pid, exe = _window_exe(kernel32, hwnd)
+            if exe is None and not title:
+                return True
+            rows.append({
+                "title": "" if hide_titles else title,
+                "exe": exe or "?",
+                "pid": pid,
+                "state": classify(hwnd, rect),
+                "focused": hwnd == foreground,
+            })
+        except Exception:
+            pass
+        return True
+
+    cb = WNDENUMPROC(on_window)
+    user32.EnumWindows(cb, 0)
+    rows.sort(key=lambda r: (not r["focused"], r["exe"].lower()))
+    return rows
 
 
 def power_window_thread(state):
@@ -289,10 +446,13 @@ def build_status(state):
     def recent(age, window):
         return age is not None and age <= window
 
+    windows = enumerate_windows(HIDE_TITLES)
+    focused = next((w for w in windows if w["focused"]), None)
     return {
         "hostname": socket.gethostname(),
         "timestamp": utcnow(),
         "role": "session",
+        "username": get_username(),
         "lid": {"closed": lid_closed, "updated": lid_updated},
         "display": {"state": display_state, "updated": display_updated},
         "session_locked": session_locked(),
@@ -305,6 +465,8 @@ def build_status(state):
             "any_recent": idle is not None and idle <= ACTIVE_WINDOW_S,
         },
         "power": battery_info(),
+        "focused": focused,
+        "windows": windows,
     }
 
 
@@ -313,18 +475,22 @@ HTML_PAGE = """<!DOCTYPE html>
 <meta http-equiv="refresh" content="2">
 <title>Stato laptop</title>
 <style>
-body{{font-family:Segoe UI,sans-serif;background:#111;color:#eee;max-width:480px;margin:40px auto}}
-h1{{font-size:1.2em}} td{{padding:6px 14px}} tr:nth-child(odd){{background:#1c1c1c}}
-.ok{{color:#7C6}} .bad{{color:#e66}} .mid{{color:#ec6}}
+body{{font-family:Segoe UI,sans-serif;background:#111;color:#eee;max-width:760px;margin:40px auto}}
+h1{{font-size:1.2em}} h2{{font-size:1em;margin-top:24px}} td{{padding:6px 14px}} tr:nth-child(odd){{background:#1c1c1c}}
+.ok{{color:#7C6}} .bad{{color:#e66}} .mid{{color:#ec6}} .focus{{color:#7C6;font-weight:bold}}
+title{{}}
 </style></head><body>
-<h1>Stato di {hostname}</h1>
+<h1>Stato di {hostname} <small style="color:#777">utente: {username}</small></h1>
 <table><tr><td>Coperchio</td><td class="{lid_cls}">{lid}</td></tr>
 <tr><td>Schermo</td><td class="{disp_cls}">{display}</td></tr>
 <tr><td>Sessione bloccata</td><td class="{lock_cls}">{locked}</td></tr>
 <tr><td>Tasti premuti</td><td class="{key_cls}">{keys}</td></tr>
 <tr><td>Mouse/input attivo</td><td class="{act_cls}">{active}</td></tr>
 <tr><td>Inattivo da</td><td>{idle}</td></tr>
-<tr><td>Alimentazione</td><td>{power}</td></tr></table>
+<tr><td>Alimentazione</td><td>{power}</td></tr>
+<tr><td>In primo piano</td><td class="focus">{focused}</td></tr></table>
+<h2>Finestre aperte ({n_windows})</h2>
+<table>{windows_rows}</table>
 <p style="color:#777">Aggiornamento automatico ogni 2 s &middot; {ts}</p>
 </body></html>"""
 
@@ -341,12 +507,31 @@ def fmt_age(seconds):
     return f"{seconds / 3600:.1f} h"
 
 
+STATE_IT = {
+    "focused": "FOCUS",
+    "fullscreen": "fullscreen",
+    "maximized": "ingrandita",
+    "normal": "finestra",
+    "minimized": "ridotta a icona",
+}
+
+
 def render_html(status):
     lid = status["lid"]["closed"]
     display = status["display"]["state"]
     locked = status["session_locked"]
     inp = status["input"]
-    power = status["power"]
+    power = status["power"] or {}
+    windows = status.get("windows") or []
+    focused = status.get("focused")
+    rows = []
+    for w in windows:
+        title = html.escape(w["title"] or "—")
+        exe = html.escape(w["exe"])
+        cls = " class=\"focus\"" if w["focused"] else ""
+        rows.append(f"<tr{cls}><td>{STATE_IT.get(w['state'], w['state'])}</td>"
+                    f"<td>{exe}</td><td>{title}</td></tr>")
+    focused_txt = f"{html.escape(focused['exe'])} — {html.escape(focused['title'] or '')}" if focused else "—"
     return HTML_PAGE.format(
         hostname=status["hostname"],
         lid="chiuso" if lid else ("aperto" if lid is not None else "sconosciuto"),
@@ -360,7 +545,11 @@ def render_html(status):
         active="sì" if inp["any_recent"] else f"no (idle {fmt_age(inp['idle_s'])})",
         act_cls="bad" if inp["any_recent"] else "ok",
         idle=fmt_age(inp["idle_s"]),
-        power=("rete" if power and power["ac_plugged"] else "batteria") if power else "n/d",
+        power=("rete" if power.get("ac_plugged") else "batteria") if power else "n/d",
+        username=status.get("username") or "?",
+        focused=focused_txt,
+        n_windows=len(windows),
+        windows_rows="".join(rows) or "<tr><td colspan=3>nessuna finestra</td></tr>",
         ts=status["timestamp"],
     )
 
@@ -406,7 +595,11 @@ def main():
     parser = argparse.ArgumentParser(description="Agente stato laptop per LAN")
     parser.add_argument("--port", type=int, default=8450)
     parser.add_argument("--token", default=None, help="richiede token in query o header X-Token")
+    parser.add_argument("--hide-titles", action="store_true",
+                        help="non pubblica i titoli delle finestre (privacy)")
     args = parser.parse_args()
+    global HIDE_TITLES
+    HIDE_TITLES = args.hide_titles
 
     if os.name != "nt":
         print("Questo agente funziona solo su Windows.", file=sys.stderr)

@@ -84,6 +84,9 @@ def fetch_merged(host, ports, token, timeout=4.0):
     merged["input"] = session.get("input") if session else None
     merged["session_locked"] = session.get("session_locked") if session else None
     merged["user_logged_in"] = service.get("user_logged_in") if service else None
+    merged["username"] = session.get("username") if session else None
+    merged["focused"] = session.get("focused") if session else None
+    merged["windows"] = session.get("windows") if session else None
     merged["hostname"] = (service or session or {}).get("hostname", "?")
     return merged
 
@@ -98,6 +101,31 @@ def fmt_age(seconds):
     if seconds < 3600:
         return f"{seconds / 60:.0f} min fa"
     return f"{seconds / 3600:.1f} h fa"
+
+
+STATE_IT = {
+    "focused": "FOCUS",
+    "fullscreen": "fullscreen",
+    "maximized": "ingrandita",
+    "normal": "finestra",
+    "minimized": "ridotta a icona",
+}
+
+
+def print_windows(status, max_rows=15):
+    windows = status.get("windows") or []
+    focused = status.get("focused")
+    if focused:
+        print(f"In primo piano     : {focused['exe']} — {focused['title'] or '(senza titolo)'}")
+    if not windows:
+        print("Finestre           : n/d (nessun utente connesso o agente di sessione non attivo)")
+        return
+    print(f"Finestre aperte ({len(windows)}):")
+    for w in windows[:max_rows]:
+        mark = ">" if w["focused"] else " "
+        print(f" {mark} {STATE_IT.get(w['state'], w['state']):16} {w['exe']:24} {w['title'] or '(senza titolo)'}")
+    if len(windows) > max_rows:
+        print(f"   ... e altre {len(windows) - max_rows} finestre")
 
 
 def print_status(status, window):
@@ -116,6 +144,8 @@ def print_status(status, window):
     print(f"2) Schermo          : {disp_txt}")
     if user is not None:
         print(f"   Utente connesso  : {'sì' if user else 'no (schermata di login)'}")
+    if status.get("username"):
+        print(f"   Utente corrente  : {status['username']}")
     if locked is not None:
         print(f"   Sessione bloccata: {'sì' if locked else 'no'}")
     if inp:
@@ -135,6 +165,7 @@ def print_status(status, window):
     if power:
         src = "rete" if power.get("ac_plugged") else "batteria"
         print(f"Alimentazione       : {src} ({power.get('battery_percent', '?')}%)")
+    print_windows(status)
 
 
 def main():
