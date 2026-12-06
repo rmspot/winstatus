@@ -26,7 +26,9 @@ LID_GUID = "{BA3E0F4D-B817-4094-A2D1-D56379E6A0F3}"          # GUID_LIDSWITCH_ST
 DISPLAY_GUID = "{6FE69556-704A-47A0-8F24-C28D936FDA47}"       # GUID_CONSOLE_DISPLAY_STATE
 MONITOR_GUID = "{02731015-4510-4526-99E6-E5A17EBD1AEA}"       # GUID_MONITOR_POWER_ON (globale, sessione 0)
 
-VERSION = "2.2"  # visibile in JSON e HTML: serve a verificare la versione deployata
+RESUME_SETTLE_S = 10.0  # finestra di assestamento post-riprendi per eventi stale
+
+VERSION = "2.3"  # visibile in JSON e HTML: serve a verificare la versione deployata
 
 LOG_MAX_LINES = 300
 
@@ -72,6 +74,8 @@ class State:
         self.display_updated = None
         self.console_state = None  # da GUID_CONSOLE_DISPLAY_STATE (sessione interattiva)
         self.monitor_state = None  # da GUID_MONITOR_POWER_ON (globale, sessione 0)
+        self.settle = None        # eventi trattenuti durante l'assestamento post-riprendi
+        self.settle_until = 0.0   # scadenza (time.monotonic) della finestra di assestamento
         self._load()
 
     def _load(self):
@@ -102,23 +106,89 @@ class State:
         except OSError:
             pass
 
-    def mark_unknown(self, reason):
-        """Invalida coperchio/schermo (es. dopo la ripresa dal sospendi: eventi stale)."""
+    def begin_resume_settle(self):
+        """Ripresa dal sospendi: invalida coperchio/schermo e apre una finestra
+        di assestamento (RESUME_SETTLE_S). Gli eventi che arrivano in questa
+        finestra sono spesso stale e in disordine (es. 'chiuso' dopo la
+        riapertura): vengono solo raccolti e la decisione avviene in
+        finish_settle(), cos\u00ec il coperchio appena riaperto mostra 'aperto'."""
         with self.lock:
             self.lid_closed = None
             self.lid_updated = utcnow()
             self.display_state = None
             self.display_updated = utcnow()
+            self.settle_until = time.monotonic() + RESUME_SETTLE_S
+            self.settle = {"lid": [], "display": [], "suspended": False}
+        self._save()
+
+    def note_suspend(self):
+        """Ri-sospensione durante l'assestamento: gli eventi trattenuti erano
+        probabilmente genuini (il coperchio \u00e8 stato richiuso davvero)."""
+        with self.lock:
+            if self.settle is not None:
+                self.settle["suspended"] = True
+
+    def finish_settle(self):
+        """Fine finestra di assestamento: decide coperchio/schermo dagli eventi
+        raccolti. Se tutti gli eventi concordano, applica quel valore. Se sono
+        in conflitto (stale): se nel frattempo non ci \u00e8 stata una nuova
+        sospensione la macchina \u00e8 sveglia e usabile, quindi vince il valore
+        coerente con la ripresa (coperchio aperto, schermo acceso); altrimenti
+        resta sconosciuto."""
+        with self.lock:
+            s = self.settle
+            self.settle = None
+            self.settle_until = 0.0
+        if not s:
+            return
+        lid_vals = s["lid"]
+        disp_vals = s["display"]
+        if lid_vals:
+            if len(set(lid_vals)) == 1:
+                lid = lid_vals[0]
+            elif not s["suspended"]:
+                lid = False  # aperto
+                log(f"assestamento: eventi coperchio in conflitto {lid_vals} "
+                    f"senza ri-sospensione -> coperchio 'aperto'")
+            else:
+                lid = None
+                log(f"assestamento: eventi coperchio in conflitto {lid_vals} "
+                    f"con ri-sospensione -> 'sconosciuto'")
+            with self.lock:
+                self.lid_closed = lid
+                self.lid_updated = utcnow()
+        if disp_vals:
+            if len(set(disp_vals)) == 1:
+                disp = disp_vals[0]
+            elif not s["suspended"]:
+                disp = "on"
+                log(f"assestamento: eventi schermo in conflitto {disp_vals} "
+                    f"senza ri-sospensione -> schermo 'acceso'")
+            else:
+                disp = None
+                log(f"assestamento: eventi schermo in conflitto {disp_vals} "
+                    f"con ri-sospensione -> 'sconosciuto'")
+            with self.lock:
+                self.console_state = disp
+                self.display_state = disp or self.monitor_state
+                self.display_updated = utcnow()
         self._save()
 
     def set_lid(self, closed):
         with self.lock:
+            if self.settle is not None and time.monotonic() < self.settle_until:
+                self.settle["lid"].append(bool(closed))
+                return
             self.lid_closed = bool(closed)
             self.lid_updated = utcnow()
         self._save()
 
     def set_display(self, value):
         with self.lock:
+            if self.settle is not None and time.monotonic() < self.settle_until:
+                if value is not None:
+                    self.settle["display"].append(value)
+                return
             self.console_state = value
             self.display_state = value or self.monitor_state
             self.display_updated = utcnow()
@@ -184,6 +254,17 @@ def guid_text(g):
         g.Data1, g.Data2, g.Data3,
         d4[0], d4[1], d4[2], d4[3], d4[4], d4[5], d4[6], d4[7],
     )
+
+
+def settle_watcher_thread(state):
+    """Chiude la finestra di assestamento post-riprendi e applica la decisione."""
+    while True:
+        time.sleep(1.0)
+        with state.lock:
+            pending = state.settle is not None and time.monotonic() >= state.settle_until
+        if pending:
+            log("assestamento post-riprendi concluso: applico la decisione")
+            state.finish_settle()
 
 
 def safe_thread(fn, name, logger):
@@ -255,9 +336,11 @@ def power_window_thread(state):
     def wndproc(hwnd, msg, wparam, lparam):
         if msg == WM_POWERBROADCAST and wparam == PBT_APMSUSPEND:
             log(f"sospensione sistema (coperchio/schermo: stati congelati)")
+            state.note_suspend()
         elif msg == WM_POWERBROADCAST and wparam in (PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND):
-            log("ripresa dal sospendi: invalido coperchio/schermo (eventi stale ignorati)")
-            state.mark_unknown("resume")
+            log(f"ripresa dal sospendi: assestamento {RESUME_SETTLE_S:.0f} s "
+                f"(eventi stale raccolti, decisione a fine finestra)")
+            state.begin_resume_settle()
         if msg == WM_POWERBROADCAST and wparam == PBT_POWERSETTINGCHANGE:
             setting = ctypes.cast(lparam, ctypes.POINTER(POWERBROADCAST_SETTING)).contents
             guid = guid_text(setting.PowerSetting)
@@ -434,6 +517,7 @@ def main():
     log(f"stato caricato: lid={STATE.lid_closed!r} display={STATE.display_state!r}")
     threading.Thread(target=safe_thread(power_window_thread, "power_window", log), args=(STATE,), daemon=True).start()
     threading.Thread(target=safe_thread(discovery_thread, "discovery", log), daemon=True).start()
+    threading.Thread(target=safe_thread(settle_watcher_thread, "settle", log), args=(STATE,), daemon=True).start()
 
     Handler.token = args.token
     server = ThreadingHTTPServer(("0.0.0.0", args.port), Handler)

@@ -111,6 +111,15 @@ Pagine web (aggiornamento ogni 2 s):
 - **Prima dell'accesso utente**: coperchio, schermo e alimentazione sono
   comunque visibili (servizio di sistema sulla 8450); tasti/mouse risultano
   "n/d" finché un utente non accede (limite di Windows, non del tool).
+- **Ripresa dal sospendi**: alla riapertura del coperchio Windows riconsegna
+  gli eventi in disordine (spesso "chiuso" stale *dopo* la riapertura vera).
+  A ogni ripresa l'agente apre una **finestra di assestamento di 10 s**:
+  gli eventi di quel periodo vengono raccolti senza applicarli, poi si decide
+  una sola volta. Se concordano si applica quel valore; se sono in conflitto e
+  nel frattempo il PC non si è risospeso, vince il valore coerente con una
+  macchina sveglia (coperchio **aperto**, schermo **acceso**). Con la
+  sospensione alla chiusura del coperchio attiva, quindi, dopo la riapertura
+  il browser mostra "coperchio: aperto" entro ~10 s.
 - **Stato iniziale**: coperchio e schermo si aggiornano per evento; l'ultimo
   stato noto resta salvato (`%PROGRAMDATA%\winstatus-agent\service_state.json`
   per il servizio, `%LOCALAPPDATA%\winstatus-agent\state.json` per l'agente).
