@@ -27,6 +27,10 @@ DISPLAY_GUID = "{6FE69556-704A-47A0-8F24-C28D936FDA47}"       # GUID_CONSOLE_DIS
 
 WM_POWERBROADCAST = 0x0218
 PBT_POWERSETTINGCHANGE = 0x8013
+PBT_APMSUSPEND = 0x0004          # sistema in sospensione
+PBT_APMRESUMESUSPEND = 0x0007    # ripresa automatica
+PBT_APMRESUMEAUTOMATIC = 0x0012  # ripresa effettiva
+
 WH_KEYBOARD_LL = 13
 WM_KEYDOWN = 0x0100
 WM_SYSKEYDOWN = 0x0104
@@ -84,6 +88,15 @@ class State:
                 json.dump(data, fh)
         except OSError:
             pass
+
+    def mark_unknown(self, reason):
+        """Invalida coperchio/schermo (es. dopo la ripresa dal sospendi: eventi stale)."""
+        with self.lock:
+            self.lid_closed = None
+            self.lid_updated = utcnow()
+            self.display_state = None
+            self.display_updated = utcnow()
+        self._save()
 
     def set_lid(self, closed):
         with self.lock:
@@ -421,6 +434,11 @@ def power_window_thread(state):
     user32.RegisterPowerSettingNotification.argtypes = [wintypes.HWND, ctypes.c_void_p, wintypes.DWORD]
 
     def wndproc(hwnd, msg, wparam, lparam):
+        if msg == WM_POWERBROADCAST and wparam == PBT_APMSUSPEND:
+            agent_log(f"sospensione sistema (coperchio/schermo: stati congelati)")
+        elif msg == WM_POWERBROADCAST and wparam in (PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND):
+            agent_log("ripresa dal sospendi: invalido coperchio/schermo (eventi stale ignorati)")
+            state.mark_unknown("resume")
         if msg == WM_POWERBROADCAST and wparam == PBT_POWERSETTINGCHANGE:
             setting = ctypes.cast(lparam, ctypes.POINTER(POWERBROADCAST_SETTING)).contents
             guid = guid_text(setting.PowerSetting)
