@@ -17,6 +17,7 @@ import socket
 import sys
 import threading
 import time
+import traceback
 from ctypes import wintypes
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -325,6 +326,16 @@ def enumerate_windows(hide_titles=False):
     user32.EnumWindows(cb, 0)
     rows.sort(key=lambda r: (not r["focused"], r["exe"].lower()))
     return rows
+
+
+def safe_thread(fn, name):
+    """Esegue fn catturando qualsiasi eccezione nel log (stderr è perso con pythonw)."""
+    def runner(*args, **kwargs):
+        try:
+            fn(*args, **kwargs)
+        except Exception:
+            agent_log(f"ECCEZIONE nel thread {name}:\n{traceback.format_exc()}")
+    return runner
 
 
 def power_window_thread(state):
@@ -648,10 +659,10 @@ def main():
         probe.close()
 
     STATE = State()
-    threading.Thread(target=power_window_thread, args=(STATE,), daemon=True).start()
-    threading.Thread(target=keyboard_hook_thread, args=(STATE,), daemon=True).start()
-    threading.Thread(target=mouse_poller_thread, args=(STATE,), daemon=True).start()
-    threading.Thread(target=discovery_thread, args=(args.port,), daemon=True).start()
+    threading.Thread(target=safe_thread(power_window_thread, "power_window"), args=(STATE,), daemon=True).start()
+    threading.Thread(target=safe_thread(keyboard_hook_thread, "keyboard_hook"), args=(STATE,), daemon=True).start()
+    threading.Thread(target=safe_thread(mouse_poller_thread, "mouse_poller"), args=(STATE,), daemon=True).start()
+    threading.Thread(target=safe_thread(discovery_thread, "discovery"), args=(args.port,), daemon=True).start()
 
     Handler.token = args.token
     server = ThreadingHTTPServer(("0.0.0.0", args.port), Handler)

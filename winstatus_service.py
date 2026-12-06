@@ -17,6 +17,7 @@ import socket
 import sys
 import threading
 import time
+import traceback
 from ctypes import wintypes
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -139,6 +140,16 @@ def battery_info():
     if not ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(sps)):
         return None
     return {"ac_plugged": bool(sps.ACLineStatus), "battery_percent": sps.BatteryLifePercent}
+
+
+def safe_thread(fn, name, logger):
+    """Esegue fn catturando qualsiasi eccezione nel log (stderr è perso con pythonw)."""
+    def runner(*args, **kwargs):
+        try:
+            fn(*args, **kwargs)
+        except Exception:
+            logger(f"ECCEZIONE nel thread {name}:\n{traceback.format_exc()}")
+    return runner
 
 
 def power_window_thread(state):
@@ -349,8 +360,8 @@ def main():
 
     STATE = State()
     log(f"stato caricato: lid={STATE.lid_closed!r} display={STATE.display_state!r}")
-    threading.Thread(target=power_window_thread, args=(STATE,), daemon=True).start()
-    threading.Thread(target=discovery_thread, daemon=True).start()
+    threading.Thread(target=safe_thread(power_window_thread, "power_window", log), args=(STATE,), daemon=True).start()
+    threading.Thread(target=safe_thread(discovery_thread, "discovery", log), daemon=True).start()
 
     Handler.token = args.token
     server = ThreadingHTTPServer(("0.0.0.0", args.port), Handler)
