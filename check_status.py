@@ -74,11 +74,23 @@ def fetch_merged(host, ports, token, timeout=4.0):
     base = session or service
     merged = dict(base)
 
-    # coperchio/schermo/alimentazione: il servizio di sistema è più affidabile
-    if service:
-        for key in ("lid", "display", "power"):
-            if service.get(key):
-                merged[key] = service[key]
+    # coperchio/schermo/alimentazione: il servizio di sistema è più affidabile,
+    # ma solo quando il suo valore è noto (altrimenti vince il dato dell'agente)
+    def known_display(d):
+        return bool(d) and d.get("state") is not None
+
+    def known_lid(d):
+        return bool(d) and d.get("closed") is not None
+
+    for key, known in (("lid", known_lid), ("display", known_display)):
+        svc_val = service.get(key) if service else None
+        ses_val = session.get(key) if session else None
+        if svc_val is not None:
+            merged[key] = svc_val
+        if known(ses_val) and not known(merged.get(key)):
+            merged[key] = ses_val
+    if service and service.get("power"):
+        merged["power"] = service["power"]
 
     # input e blocco sessione: solo dall'agente di sessione
     merged["input"] = session.get("input") if session else None

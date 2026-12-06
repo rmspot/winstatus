@@ -23,6 +23,25 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 LID_GUID = "{BA3E0F4D-B817-4094-A2D1-D56379E6A0F3}"          # GUID_LIDSWITCH_STATE_CHANGE
 DISPLAY_GUID = "{6FE69556-704A-47A0-8F24-C28D936FDA47}"       # GUID_CONSOLE_DISPLAY_STATE
+MONITOR_GUID = "{02731015-4510-4526-99E6-E5A17EBD1AEA}"       # GUID_MONITOR_POWER_ON (globale, sessione 0)
+
+LOG_MAX_LINES = 300
+
+
+def log(message):
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        path = os.path.join(STATE_DIR, "service.log")
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as fh:
+                lines = fh.readlines()[-LOG_MAX_LINES:]
+        except OSError:
+            lines = []
+        lines.append(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {message}\n")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.writelines(lines[-LOG_MAX_LINES:])
+    except OSError:
+        pass
 
 WM_POWERBROADCAST = 0x0218
 PBT_POWERSETTINGCHANGE = 0x8013
@@ -44,6 +63,8 @@ class State:
         self.lid_updated = None
         self.display_state = None  # "on" | "off" | "dim"
         self.display_updated = None
+        self.console_state = None  # da GUID_CONSOLE_DISPLAY_STATE (sessione interattiva)
+        self.monitor_state = None  # da GUID_MONITOR_POWER_ON (globale, sessione 0)
         self._load()
 
     def _load(self):
@@ -82,7 +103,16 @@ class State:
 
     def set_display(self, value):
         with self.lock:
-            self.display_state = value
+            self.console_state = value
+            self.display_state = value or self.monitor_state
+            self.display_updated = utcnow()
+        self._save()
+
+    def set_monitor(self, value):
+        """Fallback globale: value = "on" | "off"; usato solo se la console non parla."""
+        with self.lock:
+            self.monitor_state = value
+            self.display_state = self.console_state or value
             self.display_updated = utcnow()
         self._save()
 
@@ -140,15 +170,25 @@ def power_window_thread(state):
             ("lpszClassName", wintypes.LPCWSTR),
         ]
 
+    GUID_NAMES = {
+        LID_GUID: "LID",
+        DISPLAY_GUID: "CONSOLE_DISPLAY",
+        MONITOR_GUID: "MONITOR_POWER",
+    }
+
     def wndproc(hwnd, msg, wparam, lparam):
         if msg == WM_POWERBROADCAST and wparam == PBT_POWERSETTINGCHANGE:
             setting = ctypes.cast(lparam, ctypes.POINTER(POWERBROADCAST_SETTING)).contents
             guid = str(setting.PowerSetting).upper()
             value = setting.Data[0]
+            name = GUID_NAMES.get(guid, guid)
+            log(f"evento {name} = {value}")
             if guid == LID_GUID:
                 state.set_lid(bool(value))
             elif guid == DISPLAY_GUID:
                 state.set_display({0: "off", 1: "on", 2: "dim"}.get(value))
+            elif guid == MONITOR_GUID:
+                state.set_monitor("on" if value else "off")
         return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
 
     proc_ref = WNDPROC(wndproc)
@@ -158,17 +198,25 @@ def power_window_thread(state):
     wc.hInstance = hinstance
     wc.lpszClassName = "WinStatusServiceWnd"
     if not user32.RegisterClassW(ctypes.byref(wc)):
+        log(f"ERRORE: RegisterClassW fallita (err={kernel32.GetLastError()})")
         return
     hwnd = user32.CreateWindowExW(
         0, wc.lpszClassName, "WinStatusService", 0,
         0, 0, 0, 0, None, None, hinstance, None,
     )
     if not hwnd:
+        log(f"ERRORE: CreateWindowExW fallita (err={kernel32.GetLastError()})")
         return
-    for guid_str in (LID_GUID, DISPLAY_GUID):
-        user32.RegisterPowerSettingNotification(
+    log("finestra di notifica creata")
+    for guid_str in (LID_GUID, DISPLAY_GUID, MONITOR_GUID):
+        handle = user32.RegisterPowerSettingNotification(
             hwnd, ctypes.byref(ctypes.GUID(guid_str)), 0
         )
+        name = GUID_NAMES.get(guid_str, guid_str)
+        if handle:
+            log(f"registrazione {name} OK (handle={handle})")
+        else:
+            log(f"ERRORE: registrazione {name} fallita (err={kernel32.GetLastError()})")
     msg = wintypes.MSG()
     while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
         user32.TranslateMessage(ctypes.byref(msg))
@@ -289,6 +337,7 @@ def main():
         print("Questo servizio funziona solo su Windows.", file=sys.stderr)
         raise SystemExit(1)
 
+    log(f"winstatus-service avviato (porta {args.port})")
     probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
         probe.bind(("0.0.0.0", args.port))
@@ -299,6 +348,7 @@ def main():
         probe.close()
 
     STATE = State()
+    log(f"stato caricato: lid={STATE.lid_closed!r} display={STATE.display_state!r}")
     threading.Thread(target=power_window_thread, args=(STATE,), daemon=True).start()
     threading.Thread(target=discovery_thread, daemon=True).start()
 

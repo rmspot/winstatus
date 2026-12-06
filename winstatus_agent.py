@@ -173,6 +173,28 @@ class MONITORINFO(ctypes.Structure):
     ]
 
 
+AGENT_LOG_MAX = 300
+
+
+def agent_log(message):
+    """Log diagnostico dell'agente di sessione."""
+    try:
+        base = os.environ.get("LOCALAPPDATA", os.path.expanduser("~"))
+        directory = os.path.join(base, "winstatus-agent")
+        os.makedirs(directory, exist_ok=True)
+        path = os.path.join(directory, "agent.log")
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as fh:
+                lines = fh.readlines()[-AGENT_LOG_MAX:]
+        except OSError:
+            lines = []
+        lines.append(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {message}\n")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.writelines(lines[-AGENT_LOG_MAX:])
+    except OSError:
+        pass
+
+
 def _setup_window_api():
     user32 = ctypes.windll.user32
     kernel32 = ctypes.windll.kernel32
@@ -335,11 +357,14 @@ def power_window_thread(state):
             ("lpszClassName", wintypes.LPCWSTR),
         ]
 
+    GUID_NAMES = {LID_GUID: "LID", DISPLAY_GUID: "CONSOLE_DISPLAY"}
+
     def wndproc(hwnd, msg, wparam, lparam):
         if msg == WM_POWERBROADCAST and wparam == PBT_POWERSETTINGCHANGE:
             setting = ctypes.cast(lparam, ctypes.POINTER(POWERBROADCAST_SETTING)).contents
             guid = str(setting.PowerSetting).upper()
             value = setting.Data[0]
+            agent_log(f"evento {GUID_NAMES.get(guid, guid)} = {value}")
             if guid == LID_GUID:
                 state.set_lid(bool(value))
             elif guid == DISPLAY_GUID:
@@ -353,17 +378,25 @@ def power_window_thread(state):
     wc.hInstance = hinstance
     wc.lpszClassName = "WinStatusAgentWnd"
     if not user32.RegisterClassW(ctypes.byref(wc)):
+        agent_log(f"ERRORE: RegisterClassW fallita (err={kernel32.GetLastError()})")
         return
     hwnd = user32.CreateWindowExW(
         0, wc.lpszClassName, "WinStatusAgent", 0,
         0, 0, 0, 0, None, None, hinstance, None,
     )
     if not hwnd:
+        agent_log(f"ERRORE: CreateWindowExW fallita (err={kernel32.GetLastError()})")
         return
+    agent_log("finestra di notifica creata")
     for guid_str in (LID_GUID, DISPLAY_GUID):
-        user32.RegisterPowerSettingNotification(
+        handle = user32.RegisterPowerSettingNotification(
             hwnd, ctypes.byref(ctypes.GUID(guid_str)), 0
         )
+        name = GUID_NAMES.get(guid_str, guid_str)
+        if handle:
+            agent_log(f"registrazione {name} OK")
+        else:
+            agent_log(f"ERRORE: registrazione {name} fallita (err={kernel32.GetLastError()})")
     msg = wintypes.MSG()
     while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
         user32.TranslateMessage(ctypes.byref(msg))
