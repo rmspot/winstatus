@@ -182,8 +182,9 @@ def safe_thread(fn, name, logger):
 
 
 def power_window_thread(state):
-    user32 = ctypes.windll.user32
-    kernel32 = ctypes.windll.kernel32
+    # use_last_error=True: essenziale per catturare l'errore reale via ctypes.get_last_error()
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 
     WNDPROC = ctypes.WINFUNCTYPE(
         ctypes.c_ssize_t, wintypes.HWND, ctypes.c_uint, wintypes.WPARAM, wintypes.LPARAM
@@ -216,6 +217,26 @@ def power_window_thread(state):
         MONITOR_GUID: "MONITOR_POWER",
     }
 
+    # firme esplicite: su Windows 64-bit, senza argtypes/restype i puntatori
+    # (HMODULE/HWND) verrebbero troncati a 32 bit e CreateWindowExW fallirebbe
+    kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+    kernel32.GetModuleHandleW.restype = wintypes.HMODULE
+    user32.RegisterClassW.argtypes = [ctypes.POINTER(WNDCLASSW)]
+    user32.RegisterClassW.restype = wintypes.ATOM
+    user32.CreateWindowExW.restype = wintypes.HWND
+    user32.CreateWindowExW.argtypes = [
+        wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
+        wintypes.INT, wintypes.INT, wintypes.INT, wintypes.INT,
+        wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, wintypes.LPVOID,
+    ]
+    user32.DefWindowProcW.restype = ctypes.c_ssize_t
+    user32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    user32.GetMessageW.restype = ctypes.c_int
+    user32.GetMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT]
+    user32.TranslateMessage.argtypes = [ctypes.POINTER(wintypes.MSG)]
+    user32.DispatchMessageW.argtypes = [ctypes.POINTER(wintypes.MSG)]
+    user32.RegisterPowerSettingNotification.argtypes = [wintypes.HWND, ctypes.c_void_p, wintypes.DWORD]
+
     def wndproc(hwnd, msg, wparam, lparam):
         if msg == WM_POWERBROADCAST and wparam == PBT_POWERSETTINGCHANGE:
             setting = ctypes.cast(lparam, ctypes.POINTER(POWERBROADCAST_SETTING)).contents
@@ -238,14 +259,14 @@ def power_window_thread(state):
     wc.hInstance = hinstance
     wc.lpszClassName = "WinStatusServiceWnd"
     if not user32.RegisterClassW(ctypes.byref(wc)):
-        log(f"ERRORE: RegisterClassW fallita (err={kernel32.GetLastError()})")
+        log(f"ERRORE: RegisterClassW fallita (err={ctypes.get_last_error()})")
         return
     hwnd = user32.CreateWindowExW(
         0, wc.lpszClassName, "WinStatusService", 0,
         0, 0, 0, 0, None, None, hinstance, None,
     )
     if not hwnd:
-        log(f"ERRORE: CreateWindowExW fallita (err={kernel32.GetLastError()})")
+        log(f"ERRORE: CreateWindowExW fallita (err={ctypes.get_last_error()})")
         return
     log("finestra di notifica creata")
     for guid_str in (LID_GUID, DISPLAY_GUID, MONITOR_GUID):
@@ -256,7 +277,7 @@ def power_window_thread(state):
         if handle:
             log(f"registrazione {name} OK (handle={handle})")
         else:
-            log(f"ERRORE: registrazione {name} fallita (err={kernel32.GetLastError()})")
+            log(f"ERRORE: registrazione {name} fallita (err={ctypes.get_last_error()})")
     msg = wintypes.MSG()
     while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
         user32.TranslateMessage(ctypes.byref(msg))
