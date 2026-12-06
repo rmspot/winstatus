@@ -26,6 +26,8 @@ LID_GUID = "{BA3E0F4D-B817-4094-A2D1-D56379E6A0F3}"          # GUID_LIDSWITCH_ST
 DISPLAY_GUID = "{6FE69556-704A-47A0-8F24-C28D936FDA47}"       # GUID_CONSOLE_DISPLAY_STATE
 MONITOR_GUID = "{02731015-4510-4526-99E6-E5A17EBD1AEA}"       # GUID_MONITOR_POWER_ON (globale, sessione 0)
 
+VERSION = "2.2"  # visibile in JSON e HTML: serve a verificare la versione deployata
+
 LOG_MAX_LINES = 300
 
 
@@ -325,6 +327,7 @@ def build_status(state):
             "hostname": socket.gethostname(),
             "timestamp": utcnow(),
             "role": "service",
+            "version": VERSION,
             "lid": {"closed": state.lid_closed, "updated": state.lid_updated},
             "display": {"state": state.display_state, "updated": state.display_updated},
             "user_logged_in": user_logged_in(),
@@ -350,7 +353,7 @@ h1{{font-size:1.2em}} td{{padding:6px 14px}} tr:nth-child(odd){{background:#1c1c
 <tr><td>Utente connesso</td><td>{user}</td></tr>
 <tr><td>Alimentazione</td><td>{power}</td></tr></table>
 <p style="color:#777">Input (tasti/mouse) è disponibile solo con l'agente di sessione sulla porta 8451.</p>
-<p style="color:#777">Aggiornamento ogni 2 s &middot; {ts}</p>
+<p style="color:#777">Aggiornamento ogni 2 s &middot; {ts} &middot; versione servizio: {version}</p>
 </body></html>"""
 
 
@@ -366,6 +369,7 @@ def render_html(status):
         user="sì" if status["user_logged_in"] else "no",
         power=("rete" if status["power"] and status["power"]["ac_plugged"] else "batteria") if status["power"] else "n/d",
         ts=status["timestamp"],
+        version=status.get("version", "?"),
     )
 
 

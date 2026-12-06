@@ -90,7 +90,24 @@ Pagine web (aggiornamento ogni 2 s):
 - **Coperchio chiuso + sospensione**: se Windows va in sospensione alla
   chiusura del coperchio, il laptop smette di rispondere alla rete. Per
   monitorarlo a coperchio chiuso imposta *Impostazioni → Sistema →
-  Alimentazione → "Alla chiusura del coperchio: Non eseguire alcuna azione"*.
+  Alimentazione → "Alla chiusura del coperchio: Non eseguire alcuna azione"*,
+  oppure da un terminale **amministratore** sul laptop monitorato:
+
+  ```bat
+  powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0
+  powercfg /setdcvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0
+  powercfg /setactive SCHEME_CURRENT
+  ```
+
+  Verifica con `powercfg /query SCHEME_CURRENT SUB_BUTTONS LIDACTION`:
+  l'indice attivo deve essere `0x00000000` sia su AC che su DC.
+  Se resta attiva anche la sospensione per inattività, il laptop si spegne
+  comunque dalla rete dopo il timeout configurato in Impostazioni → Alimentazione.
+- **Verifica versione deployata**: in fondo a entrambe le pagine web è
+  indicata la versione (`versione servizio` / `versione agente`), e il JSON
+  contiene il campo `version`. Dopo un aggiornamento confrontala con
+  `VERSION` nel codice: se differisce, il `git pull` + reinstallazione delle
+  attività non è stato applicato.
 - **Prima dell'accesso utente**: coperchio, schermo e alimentazione sono
   comunque visibili (servizio di sistema sulla 8450); tasti/mouse risultano
   "n/d" finché un utente non accede (limite di Windows, non del tool).

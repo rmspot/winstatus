@@ -100,6 +100,8 @@ def fetch_merged(host, ports, token, timeout=4.0):
     merged["focused"] = session.get("focused") if session else None
     merged["windows"] = session.get("windows") if session else None
     merged["hostname"] = (service or session or {}).get("hostname", "?")
+    versions = [f"{s['role']}: v{s['version']}" for s in (service, session) if s and s.get("version")]
+    merged["versions"] = versions
     return merged
 
 
@@ -152,6 +154,9 @@ def print_status(status, window):
     disp_txt = {"on": "acceso", "off": "SPENTO", "dim": "attenuato"}.get(display, "sconosciuto")
 
     print(f"Host                : {status['hostname']}")
+    versions = status.get("versions") or ([f"v{status['version']}"] if status.get("version") else [])
+    if versions:
+        print(f"Versione agenti     : {', '.join(versions)}")
     print(f"1) Coperchio        : {lid_txt}")
     print(f"2) Schermo          : {disp_txt}")
     if user is not None:

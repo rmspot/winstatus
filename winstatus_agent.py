@@ -41,6 +41,8 @@ DISCOVERY_PING = b"WINSTATUS_DISCOVER_V1"
 KEY_WINDOW_S = 5.0
 ACTIVE_WINDOW_S = 5.0
 
+VERSION = "2.2"  # visibile in JSON e HTML: serve a verificare la versione deployata
+
 
 def utcnow():
     return datetime.now(timezone.utc).isoformat()
@@ -564,6 +566,7 @@ def build_status(state):
         "hostname": socket.gethostname(),
         "timestamp": utcnow(),
         "role": "session",
+        "version": VERSION,
         "username": get_username(),
         "lid": {"closed": lid_closed, "updated": lid_updated},
         "display": {"state": display_state, "updated": display_updated},
@@ -603,7 +606,7 @@ title{{}}
 <tr><td>In primo piano</td><td class="focus">{focused}</td></tr></table>
 <h2>Finestre aperte ({n_windows})</h2>
 <table>{windows_rows}</table>
-<p style="color:#777">Aggiornamento automatico ogni 2 s &middot; {ts}</p>
+<p style="color:#777">Aggiornamento automatico ogni 2 s &middot; {ts} &middot; versione agente: {version}</p>
 </body></html>"""
 
 
@@ -663,6 +666,7 @@ def render_html(status):
         n_windows=len(windows),
         windows_rows="".join(rows) or "<tr><td colspan=3>nessuna finestra</td></tr>",
         ts=status["timestamp"],
+        version=status.get("version", "?"),
     )
 
 
