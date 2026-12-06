@@ -165,6 +165,35 @@ SKIP_CLASSES = {
 HIDE_TITLES = False
 
 
+class GUID(ctypes.Structure):
+    """GUID Windows: ctypes.GUID non esiste nel ctypes standard."""
+    _fields_ = [
+        ("Data1", wintypes.DWORD),
+        ("Data2", wintypes.WORD),
+        ("Data3", wintypes.WORD),
+        ("Data4", ctypes.c_ubyte * 8),
+    ]
+
+
+def make_guid(text):
+    text = text.strip("{}").replace("-", "")
+    g = GUID()
+    g.Data1 = int(text[0:8], 16)
+    g.Data2 = int(text[8:12], 16)
+    g.Data3 = int(text[12:16], 16)
+    for i in range(8):
+        g.Data4[i] = int(text[16 + 2 * i:18 + 2 * i], 16)
+    return g
+
+
+def guid_text(g):
+    d4 = bytes(g.Data4)
+    return "{%08X-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X}" % (
+        g.Data1, g.Data2, g.Data3,
+        d4[0], d4[1], d4[2], d4[3], d4[4], d4[5], d4[6], d4[7],
+    )
+
+
 class MONITORINFO(ctypes.Structure):
     _fields_ = [
         ("cbSize", wintypes.DWORD),
@@ -349,7 +378,7 @@ def power_window_thread(state):
 
     class POWERBROADCAST_SETTING(ctypes.Structure):
         _fields_ = [
-            ("PowerSetting", ctypes.GUID),
+            ("PowerSetting", GUID),
             ("DataLength", wintypes.DWORD),
             ("Data", ctypes.c_ubyte * 1),
         ]
@@ -373,7 +402,7 @@ def power_window_thread(state):
     def wndproc(hwnd, msg, wparam, lparam):
         if msg == WM_POWERBROADCAST and wparam == PBT_POWERSETTINGCHANGE:
             setting = ctypes.cast(lparam, ctypes.POINTER(POWERBROADCAST_SETTING)).contents
-            guid = str(setting.PowerSetting).upper()
+            guid = guid_text(setting.PowerSetting)
             value = setting.Data[0]
             agent_log(f"evento {GUID_NAMES.get(guid, guid)} = {value}")
             if guid == LID_GUID:
@@ -401,7 +430,7 @@ def power_window_thread(state):
     agent_log("finestra di notifica creata")
     for guid_str in (LID_GUID, DISPLAY_GUID):
         handle = user32.RegisterPowerSettingNotification(
-            hwnd, ctypes.byref(ctypes.GUID(guid_str)), 0
+            hwnd, ctypes.byref(make_guid(guid_str)), 0
         )
         name = GUID_NAMES.get(guid_str, guid_str)
         if handle:
