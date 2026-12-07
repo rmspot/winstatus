@@ -11,6 +11,7 @@ Installato da install_task.py come attività SYSTEM con trigger al boot.
 
 import argparse
 import ctypes
+import html
 import json
 import os
 import socket
@@ -18,6 +19,8 @@ import sys
 import threading
 import time
 import traceback
+import urllib.parse
+import urllib.request
 from ctypes import wintypes
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -27,8 +30,9 @@ DISPLAY_GUID = "{6FE69556-704A-47A0-8F24-C28D936FDA47}"       # GUID_CONSOLE_DIS
 MONITOR_GUID = "{02731015-4510-4526-99E6-E5A17EBD1AEA}"       # GUID_MONITOR_POWER_ON (globale, sessione 0)
 
 RESUME_SETTLE_S = 10.0  # finestra di assestamento post-riprendi per eventi stale
+AGENT_PORT = 8451       # porta dell'agente di sessione (query locale per HTML/JSON completi)
 
-VERSION = "2.3"  # visibile in JSON e HTML: serve a verificare la versione deployata
+VERSION = "2.4"  # visibile in JSON e HTML: serve a verificare la versione deployata
 
 LOG_MAX_LINES = 300
 
@@ -435,14 +439,89 @@ h1{{font-size:1.2em}} td{{padding:6px 14px}} tr:nth-child(odd){{background:#1c1c
 <tr><td>Schermo</td><td class="{disp_cls}">{display}</td></tr>
 <tr><td>Utente connesso</td><td>{user}</td></tr>
 <tr><td>Alimentazione</td><td>{power}</td></tr></table>
-<p style="color:#777">Input (tasti/mouse) è disponibile solo con l'agente di sessione sulla porta 8451.</p>
+{session_section}
 <p style="color:#777">Aggiornamento ogni 2 s &middot; {ts} &middot; versione servizio: {version}</p>
 </body></html>"""
 
+SESSION_SECTION = """
+<h2>Sessione utente</h2>
+<table>
+<tr><td>Utente corrente</td><td>{username}</td></tr>
+<tr><td>Sessione bloccata</td><td class="{lock_cls}">{locked}</td></tr>
+<tr><td>Tasti premuti</td><td class="{key_cls}">{keys}</td></tr>
+<tr><td>Mouse/input attivo</td><td class="{act_cls}">{active}</td></tr>
+</table>
+<h2>Applicazioni attive ({n_windows})</h2>
+<table>{windows_rows}</table>"""
 
-def render_html(status):
+SESSION_NOTE = ("\n<p style=\"color:#777\">Input e applicazioni non disponibili: agente di sessione "
+                "non attivo o non raggiungibile sulla porta {agent_port} "
+                "(compare dopo l'accesso utente).</p>")
+
+STATE_IT = {
+    "focused": "FOCUS",
+    "fullscreen": "fullscreen",
+    "maximized": "ingrandita",
+    "normal": "finestra",
+    "minimized": "ridotta a icona",
+}
+
+
+def fetch_session_agent(token, agent_port=AGENT_PORT, timeout=0.8):
+    """Interroga l'agente di sessione in locale (input/utente/finestre)."""
+    url = f"http://127.0.0.1:{agent_port}/status"
+    if token:
+        url += "?token=" + urllib.parse.quote(token)
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        return data if data.get("role") == "session" else None
+    except (OSError, ValueError):
+        return None
+
+
+def fmt_age(seconds):
+    if seconds is None:
+        return "sconosciuto"
+    if seconds < 1:
+        return "ora"
+    if seconds < 60:
+        return f"{seconds:.0f} s"
+    if seconds < 3600:
+        return f"{seconds / 60:.0f} min"
+    return f"{seconds / 3600:.1f} h"
+
+
+def render_html(status, token=None, agent_port=AGENT_PORT):
     lid = status["lid"]["closed"]
     display = status["display"]["state"]
+    session = fetch_session_agent(token, agent_port)
+    if session:
+        inp = session.get("input") or {}
+        windows = session.get("windows") or []
+        rows = []
+        for w in windows:
+            title = html.escape(w["title"] or "—")
+            exe = html.escape(w["exe"])
+            cls = " class=\"focus\"" if w["focused"] else ""
+            rows.append(f"<tr{cls}><td>{STATE_IT.get(w['state'], w['state'])}</td>"
+                        f"<td>{exe}</td><td>{title}</td></tr>")
+        keys_txt = "sì" if inp.get("keys_recent") else f"no (ultimo: {fmt_age(inp.get('last_key_age_s'))})"
+        act_txt = "sì" if inp.get("any_recent") else f"no (idle {fmt_age(inp.get('idle_s'))})"
+        locked = session.get("session_locked")
+        section = SESSION_SECTION.format(
+            username=html.escape(session.get("username") or "?"),
+            locked="sì" if locked else "no",
+            lock_cls="bad" if locked else "ok",
+            keys=keys_txt,
+            key_cls="bad" if inp.get("keys_recent") else "ok",
+            active=act_txt,
+            act_cls="bad" if inp.get("any_recent") else "ok",
+            n_windows=len(windows),
+            windows_rows="".join(rows) or "<tr><td colspan=3>nessuna finestra visibile</td></tr>",
+        )
+    else:
+        section = SESSION_NOTE.format(agent_port=agent_port)
     return HTML_PAGE.format(
         hostname=status["hostname"],
         lid="chiuso" if lid else ("aperto" if lid is not None else "sconosciuto"),
@@ -451,6 +530,7 @@ def render_html(status):
         disp_cls={"on": "ok", "off": "bad"}.get(display, "mid"),
         user="sì" if status["user_logged_in"] else "no",
         power=("rete" if status["power"] and status["power"]["ac_plugged"] else "batteria") if status["power"] else "n/d",
+        session_section=section,
         ts=status["timestamp"],
         version=status.get("version", "?"),
     )
@@ -477,7 +557,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/status" or self.headers.get("Accept", "").startswith("application/json"):
             ctype = "application/json; charset=utf-8"
         else:
-            body = render_html(status).encode("utf-8")
+            body = render_html(status, token=self.token).encode("utf-8")
             ctype = "text/html; charset=utf-8"
         self.send_response(200)
         self.send_header("Content-Type", ctype)
@@ -493,11 +573,14 @@ STATE = None
 
 
 def main():
-    global STATE
+    global STATE, AGENT_PORT
     parser = argparse.ArgumentParser(description="Servizio stato laptop (sessione 0)")
     parser.add_argument("--port", type=int, default=HTTP_PORT)
+    parser.add_argument("--agent-port", type=int, default=AGENT_PORT,
+                        help="porta dell'agente di sessione da interrogare per input/finestre (default 8451)")
     parser.add_argument("--token", default=None)
     args = parser.parse_args()
+    AGENT_PORT = args.agent_port
 
     if os.name != "nt":
         print("Questo servizio funziona solo su Windows.", file=sys.stderr)

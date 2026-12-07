@@ -82,8 +82,14 @@ Alimentazione       : rete (100%)
 ```
 
 Pagine web (aggiornamento ogni 2 s):
-- `http://IP:8450/` — coperchio/schermo/alimentazione (sempre disponibile)
-- `http://IP:8451/` — input tasto/mouse (solo dopo l'accesso utente)
+- `http://IP:8450/` — coperchio/schermo/alimentazione (sempre disponibile) +,
+  dopo l'accesso utente, anche sessione (utente corrente, tasti, mouse) e
+  tabella delle **applicazioni attive** con app in primo piano: la pagina del
+  servizio interroga da sola l'agente di sessione in locale
+  (porta configurabile con `--agent-port`, default 8451). Se l'agente di
+  sessione non è attivo compare una nota al posto della tabella.
+- `http://IP:8451/` — pagina dell'agente di sessione: stessi dati (input,
+  utente, applicazioni); esiste solo dopo l'accesso utente.
 
 ## Note importanti
 
