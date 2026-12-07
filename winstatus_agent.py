@@ -42,7 +42,12 @@ KEY_WINDOW_S = 5.0
 ACTIVE_WINDOW_S = 5.0
 RESUME_SETTLE_S = 10.0  # finestra di assestamento post-riprendi per eventi stale
 
-VERSION = "2.3"  # visibile in JSON e HTML: serve a verificare la versione deployata
+VERSION = "2.5"  # visibile in JSON e HTML: serve a verificare la versione deployata
+
+# Una sola porta 8451 per la macchina, ma un agente per sessione utente:
+# serve solo l'agente della sessione attiva sulla console (cambio utente rapido).
+CONSOLE_ACTIVE = threading.Event()
+OWN_SESSION = None
 
 
 def utcnow():
@@ -214,6 +219,47 @@ def session_locked():
         user32.CloseDesktop(handle)
         return False
     return True
+
+
+def own_session_id():
+    """ID della sessione Windows in cui gira questo agente."""
+    kernel32 = ctypes.windll.kernel32
+    kernel32.ProcessIdToSessionId.restype = wintypes.DWORD
+    kernel32.ProcessIdToSessionId.argtypes = [wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+    sid = wintypes.DWORD(0)
+    if kernel32.ProcessIdToSessionId(kernel32.GetCurrentProcessId(), ctypes.byref(sid)):
+        return sid.value
+    return None
+
+
+def active_console_session_id():
+    """ID della sessione attualmente attiva sulla console fisica (None se nessuna)."""
+    kernel32 = ctypes.windll.kernel32
+    kernel32.WTSGetActiveConsoleSessionId.restype = wintypes.DWORD
+    sid = kernel32.WTSGetActiveConsoleSessionId()
+    return None if sid == 0xFFFFFFFF else sid
+
+
+def is_console_session():
+    """True se la sessione di questo agente è quella attiva sulla console."""
+    return OWN_SESSION is not None and active_console_session_id() == OWN_SESSION
+
+
+def console_watcher_thread(state):
+    """Aggiorna CONSOLE_ACTIVE quando l'utente attivo cambia (cambio utente rapido)."""
+    last = None
+    while True:
+        active = is_console_session()
+        if active != last:
+            if last is not None:
+                agent_log(f"sessione {OWN_SESSION}: console {'ATTIVA' if active else 'non attiva'} "
+                          f"(sessione console = {active_console_session_id()})")
+            if active:
+                CONSOLE_ACTIVE.set()
+            else:
+                CONSOLE_ACTIVE.clear()
+            last = active
+        time.sleep(2)
 
 
 def battery_info():
@@ -451,6 +497,35 @@ def settle_watcher_thread(state):
             state.finish_settle()
 
 
+def http_lifecycle_thread(port):
+    """Tiene il server HTTP aperto solo mentre la sessione è quella attiva:
+    al cambio utente l'agente in background rilascia la porta e quello della
+    sessione attiva la occupa. Così 8451 riflette sempre l'utente attivo."""
+    server = None
+    while True:
+        if CONSOLE_ACTIVE.is_set() and server is None:
+            try:
+                server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
+            except OSError:
+                agent_log(f"porta {port} occupata: riprovo tra 2 s")
+                time.sleep(2)
+                continue
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            agent_log(f"HTTP in ascolto su 0.0.0.0:{port} (sessione console attiva)")
+        elif not CONSOLE_ACTIVE.is_set() and server is not None:
+            agent_log(f"rilascio porta {port} (sessione console non più attiva)")
+            server.shutdown()
+            server.server_close()
+            server = None
+        time.sleep(2)
+
+
+def idle_wait_thread():
+    """Il main non deve uscire: tutti i thread sono daemon."""
+    while True:
+        time.sleep(60)
+
+
 def safe_thread(fn, name):
     """Esegue fn catturando qualsiasi eccezione nel log (stderr è perso con pythonw)."""
     def runner(*args, **kwargs):
@@ -610,20 +685,35 @@ def mouse_poller_thread(state, interval=0.2):
 
 
 def discovery_thread(http_port):
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-    try:
-        sock.bind(("", DISCOVERY_PORT))
-    except OSError:
-        return
+    """Risponde al ping di scoperta, ma solo se la sessione è quella attiva:
+    la porta UDP 8451 segue la stessa regola della TCP (un solo possessore)."""
+    sock = None
     while True:
-        try:
-            data, addr = sock.recvfrom(1024)
-            if data == DISCOVERY_PING:
-                reply = json.dumps({"hostname": socket.gethostname(), "port": http_port})
-                sock.sendto(reply.encode("utf-8"), addr)
-        except OSError:
-            continue
+        if CONSOLE_ACTIVE.is_set() and sock is None:
+            try:
+                sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+                sock.bind(("", DISCOVERY_PORT))
+                sock.settimeout(2.0)
+                agent_log(f"discovery UDP {DISCOVERY_PORT} attiva")
+            except OSError:
+                sock = None  # occupata da un'altra sessione: riprova
+        elif not CONSOLE_ACTIVE.is_set() and sock is not None:
+            sock.close()
+            sock = None
+            agent_log(f"discovery UDP {DISCOVERY_PORT} rilasciata (sessione non attiva)")
+        if sock is not None:
+            try:
+                data, addr = sock.recvfrom(1024)
+                if data == DISCOVERY_PING:
+                    reply = json.dumps({"hostname": socket.gethostname(), "port": http_port})
+                    sock.sendto(reply.encode("utf-8"), addr)
+            except socket.timeout:
+                pass
+            except OSError:
+                pass
+        else:
+            time.sleep(2)
 
 
 def build_status(state):
@@ -649,6 +739,7 @@ def build_status(state):
         "role": "session",
         "version": VERSION,
         "username": get_username(),
+        "console_session": CONSOLE_ACTIVE.is_set(),
         "lid": {"closed": lid_closed, "updated": lid_updated},
         "display": {"state": display_state, "updated": display_updated},
         "session_locked": session_locked(),
@@ -802,29 +893,21 @@ def main():
         print("Questo agente funziona solo su Windows.", file=sys.stderr)
         raise SystemExit(1)
 
-    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    try:
-        probe.bind(("0.0.0.0", args.port))
-    except OSError:
-        print(f"winstatus-agent è già in esecuzione sulla porta {args.port}, esco.")
-        return 0
-    finally:
-        probe.close()
+    global OWN_SESSION
+    OWN_SESSION = own_session_id()
 
     STATE = State()
+    agent_log(f"avvio agente v{VERSION} (sessione {OWN_SESSION}, porta {args.port})")
     threading.Thread(target=safe_thread(power_window_thread, "power_window"), args=(STATE,), daemon=True).start()
     threading.Thread(target=safe_thread(keyboard_hook_thread, "keyboard_hook"), args=(STATE,), daemon=True).start()
     threading.Thread(target=safe_thread(mouse_poller_thread, "mouse_poller"), args=(STATE,), daemon=True).start()
+    threading.Thread(target=safe_thread(console_watcher_thread, "console_watcher"), args=(STATE,), daemon=True).start()
     threading.Thread(target=safe_thread(discovery_thread, "discovery"), args=(args.port,), daemon=True).start()
     threading.Thread(target=safe_thread(settle_watcher_thread, "settle"), args=(STATE,), daemon=True).start()
 
     Handler.token = args.token
-    server = ThreadingHTTPServer(("0.0.0.0", args.port), Handler)
-    print(f"winstatus-agent in ascolto su 0.0.0.0:{args.port} ({socket.gethostname()})")
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        server.shutdown()
+    threading.Thread(target=safe_thread(http_lifecycle_thread, "http_lifecycle"), args=(args.port,), daemon=True).start()
+    safe_thread(idle_wait_thread, "idle")()
 
 
 if __name__ == "__main__":

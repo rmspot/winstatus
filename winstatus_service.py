@@ -32,7 +32,9 @@ MONITOR_GUID = "{02731015-4510-4526-99E6-E5A17EBD1AEA}"       # GUID_MONITOR_POW
 RESUME_SETTLE_S = 10.0  # finestra di assestamento post-riprendi per eventi stale
 AGENT_PORT = 8451       # porta dell'agente di sessione (query locale per HTML/JSON completi)
 
-VERSION = "2.4"  # visibile in JSON e HTML: serve a verificare la versione deployata
+VERSION = "2.5"  # visibile in JSON e HTML: serve a verificare la versione deployata
+
+LAST_SESSION_USER = None  # per loggare i cambi utente
 
 LOG_MAX_LINES = 300
 
@@ -468,16 +470,25 @@ STATE_IT = {
 
 
 def fetch_session_agent(token, agent_port=AGENT_PORT, timeout=0.8):
-    """Interroga l'agente di sessione in locale (input/utente/finestre)."""
+    """Interroga l'agente di sessione in locale (input/utente/finestre).
+    Scarta le risposte di un agente la cui sessione non è quella attiva
+    sulla console (cambio utente rapido: la porta segue l'utente attivo)."""
+    global LAST_SESSION_USER
     url = f"http://127.0.0.1:{agent_port}/status"
     if token:
         url += "?token=" + urllib.parse.quote(token)
     try:
         with urllib.request.urlopen(url, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-        return data if data.get("role") == "session" else None
     except (OSError, ValueError):
         return None
+    if data.get("role") != "session" or data.get("console_session") is False:
+        return None
+    user = data.get("username")
+    if user and user != LAST_SESSION_USER:
+        log(f"agente di sessione: utente attivo '{user}'")
+        LAST_SESSION_USER = user
+    return data
 
 
 def fmt_age(seconds):

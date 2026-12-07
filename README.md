@@ -137,6 +137,11 @@ Pagine web (aggiornamento ogni 2 s):
 - **Log e diagnostica**: `%LOCALAPPDATA%\winstatus-agent\watchdog.log`
   (agente di sessione, ultime 200 righe). Verifica attività:
   `schtasks /Query /TN WinStatusAgentCore /V` e `schtasks /Query /TN WinStatusAgent /V`.
-- **Cambio utente rapido**: l'agente di sessione segue la sessione in cui è
-  partito per primo; con cambio utente rapido i dati di input si riferiscono
-  alla prima sessione.
+- **Cambio utente rapido**: ogni sessione ha il suo agente, ma la porta 8451
+  è una sola: la tiene **l'agente della sessione attiva sulla console**. Quando
+  l'utente attivo cambia (cambio utente rapido o blocco/sblocco con altro
+  account), l'agente in background rilascia la porta e quello della sessione
+  appena attivata la occupa (entro ~2-4 s). Così la pagina mostra sempre i
+  dati dell'utente realmente al PC. Limite: con una sessione **RDP** l'agente
+  non è mai "console attiva", quindi input/finestre non sono pubblicati via
+  RDP (coperchio/schermo restano disponibili sulla 8450).
