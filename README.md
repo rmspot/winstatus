@@ -46,6 +46,12 @@ anche da servizio di sistema, prima che qualcuno faccia l'accesso.
    - entrambe vengono riavviate entro 1 minuto se crashano (il watchdog
      interno usa inoltre backoff 2 s → 60 s); le istanze doppie escono subito.
 
+   Il **servizio (8450) parte subito** dopo l'installazione; l'**agente di
+   sessione (8451) parte al prossimo accesso**: per attivarlo subito
+   **disconnettiti e riaccedi** (oppure riavvia il PC). Un avvio manuale
+   dell'attività girerebbe fuori dalla sessione interattiva e non potrebbe
+   leggere tastiera/mouse/finestre.
+
    Parametri opzionali passati a entrambe: `python install_task.py --token "frase segreta"`.
    Rimozione: `python install_task.py --uninstall`.
 

@@ -42,7 +42,7 @@ KEY_WINDOW_S = 5.0
 ACTIVE_WINDOW_S = 5.0
 RESUME_SETTLE_S = 10.0  # finestra di assestamento post-riprendi per eventi stale
 
-VERSION = "2.5"  # visibile in JSON e HTML: serve a verificare la versione deployata
+VERSION = "2.6"  # visibile in JSON e HTML: serve a verificare la versione deployata
 
 # Una sola porta 8451 per la macchina, ma un agente per sessione utente:
 # serve solo l'agente della sessione attiva sulla console (cambio utente rapido).
@@ -241,24 +241,38 @@ def active_console_session_id():
 
 
 def is_console_session():
-    """True se la sessione di questo agente è quella attiva sulla console."""
-    return OWN_SESSION is not None and active_console_session_id() == OWN_SESSION
+    """True se la sessione di questo agente è quella attiva sulla console.
+    In caso di dubbio (API non disponibili, sessione ignota) risponde True:
+    è meglio servire i dati che lasciare la pagina morta."""
+    try:
+        if OWN_SESSION is None:
+            return True
+        sid = active_console_session_id()
+        if sid is None:
+            return True
+        return sid == OWN_SESSION
+    except Exception:
+        return True
 
 
 def console_watcher_thread(state):
     """Aggiorna CONSOLE_ACTIVE quando l'utente attivo cambia (cambio utente rapido)."""
     last = None
     while True:
-        active = is_console_session()
-        if active != last:
-            if last is not None:
-                agent_log(f"sessione {OWN_SESSION}: console {'ATTIVA' if active else 'non attiva'} "
-                          f"(sessione console = {active_console_session_id()})")
-            if active:
-                CONSOLE_ACTIVE.set()
-            else:
-                CONSOLE_ACTIVE.clear()
-            last = active
+        try:
+            active = is_console_session()
+            if active != last:
+                if last is not None:
+                    agent_log(f"sessione {OWN_SESSION}: console {'ATTIVA' if active else 'non attiva'} "
+                              f"(sessione console = {active_console_session_id()})")
+                if active:
+                    CONSOLE_ACTIVE.set()
+                else:
+                    CONSOLE_ACTIVE.clear()
+                last = active
+        except Exception:
+            agent_log(f"ECCEZIONE in console_watcher:\n{traceback.format_exc()}")
+            CONSOLE_ACTIVE.set()
         time.sleep(2)
 
 

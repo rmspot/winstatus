@@ -32,7 +32,7 @@ MONITOR_GUID = "{02731015-4510-4526-99E6-E5A17EBD1AEA}"       # GUID_MONITOR_POW
 RESUME_SETTLE_S = 10.0  # finestra di assestamento post-riprendi per eventi stale
 AGENT_PORT = 8451       # porta dell'agente di sessione (query locale per HTML/JSON completi)
 
-VERSION = "2.5"  # visibile in JSON e HTML: serve a verificare la versione deployata
+VERSION = "2.6"  # visibile in JSON e HTML: serve a verificare la versione deployata
 
 LAST_SESSION_USER = None  # per loggare i cambi utente
 

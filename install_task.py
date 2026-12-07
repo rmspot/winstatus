@@ -245,9 +245,12 @@ def install(extra_args):
         print("  WinStatusAgent     : all'ACCESSO di qualsiasi utente → watchdog + agente di sessione, porta 8451")
     print("  Riavvio automatico: Utilità di pianificazione entro 1 min + watchdog con backoff")
     if ok_core and schtasks("/Run", "/TN", "WinStatusAgentCore"):
-        print("Servizio di sistema avviato subito.")
-    if ok_sess and schtasks("/Run", "/TN", "WinStatusAgent"):
-        print("Agente di sessione avviato subito.")
+        print("Servizio di sistema avviato subito (porta 8450).")
+    if ok_sess:
+        print("NOTA: l'agente di sessione (porta 8451) parte al prossimo accesso:")
+        print("  disconnetti e riaccedi (o riavvia) per attivarlo subito.")
+        print("  (Un avvio manuale dell'attività girerebbe fuori dalla sessione")
+        print("  interattiva e non potrebbe leggere tastiera/mouse/finestre.)")
     print("Log del watchdog (agente di sessione): %LOCALAPPDATA%\\winstatus-agent\\watchdog.log")
 
 
