@@ -89,13 +89,28 @@ Alimentazione       : rete (100%)
 
 Pagine web (aggiornamento ogni 2 s):
 - `http://IP:8450/` — coperchio/schermo/alimentazione (sempre disponibile) +,
-  dopo l'accesso utente, anche sessione (utente corrente, tasti, mouse) e
-  tabella delle **applicazioni attive** con app in primo piano: la pagina del
-  servizio interroga da sola l'agente di sessione in locale
-  (porta configurabile con `--agent-port`, default 8451). Se l'agente di
-  sessione non è attivo compare una nota al posto della tabella.
+  dopo l'accesso utente, anche sessione (utente corrente, tasti, mouse),
+  tabella delle **applicazioni attive** con app in primo piano e **grafico
+  timeline del giorno**: la pagina del servizio interroga da sola l'agente di
+  sessione in locale (porta configurabile con `--agent-port`, default 8451).
+  Se l'agente di sessione non è attivo compare una nota al posto della tabella.
 - `http://IP:8451/` — pagina dell'agente di sessione: stessi dati (input,
-  utente, applicazioni); esiste solo dopo l'accesso utente.
+  utente, applicazioni, grafico); esiste solo dopo l'accesso utente.
+
+## Grafico "Attività di oggi"
+
+L'agente di sessione **campiona le finestre ogni 2 s**, indipendentemente dal
+fatto che qualcuno stia guardando la pagina, e mantiene la cronologia del
+giorno corrente: una riga per applicazione (ordinate per uso totale), barre
+colorate per stato (focus = verde, fullscreen = teal, ingrandita = blu,
+finestra = grigio-blu, ridotta a icona = grigio scuro), ascisse dalla
+mezzanotte all'istante corrente. Passando il mouse su una barra compare
+l'intervallo esatto. I dati sono salvati in
+`%LOCALAPPDATA%\winstatus-agent\history.json` (ogni ~30 s) e sopravvivono ai
+riavvii dell'agente; alla mezzanotte la cronologia riparte da zero. Non viene
+registrato nulla mentre la sessione è bloccata o non è quella attiva
+(cambio utente): nel grafico compaiono solo buchi. Il JSON completo è su
+`http://IP:8451/history`.
 
 ## Note importanti
 

@@ -21,6 +21,8 @@ import time
 import traceback
 import urllib.parse
 import urllib.request
+
+import winstatus_history as winhist
 from ctypes import wintypes
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -32,7 +34,7 @@ MONITOR_GUID = "{02731015-4510-4526-99E6-E5A17EBD1AEA}"       # GUID_MONITOR_POW
 RESUME_SETTLE_S = 10.0  # finestra di assestamento post-riprendi per eventi stale
 AGENT_PORT = 8451       # porta dell'agente di sessione (query locale per HTML/JSON completi)
 
-VERSION = "2.6"  # visibile in JSON e HTML: serve a verificare la versione deployata
+VERSION = "2.7"  # visibile in JSON e HTML: serve a verificare la versione deployata
 
 LAST_SESSION_USER = None  # per loggare i cambi utente
 
@@ -454,7 +456,10 @@ SESSION_SECTION = """
 <tr><td>Mouse/input attivo</td><td class="{act_cls}">{active}</td></tr>
 </table>
 <h2>Applicazioni attive ({n_windows})</h2>
-<table>{windows_rows}</table>"""
+<table>{windows_rows}</table>
+<h2>Attività di oggi (dalla mezzanotte)</h2>
+{legend}
+{chart}"""
 
 SESSION_NOTE = ("\n<p style=\"color:#777\">Input e applicazioni non disponibili: agente di sessione "
                 "non attivo o non raggiungibile sulla porta {agent_port} "
@@ -491,6 +496,21 @@ def fetch_session_agent(token, agent_port=AGENT_PORT, timeout=0.8):
     return data
 
 
+def fetch_session_history(token, agent_port=AGENT_PORT, timeout=0.8):
+    """Cronologia del giorno dall'agente di sessione (per il grafico)."""
+    url = f"http://127.0.0.1:{agent_port}/history"
+    if token:
+        url += "?token=" + urllib.parse.quote(token)
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        if isinstance(data.get("apps"), list):
+            return data
+    except (OSError, ValueError):
+        pass
+    return None
+
+
 def fmt_age(seconds):
     if seconds is None:
         return "sconosciuto"
@@ -501,6 +521,17 @@ def fmt_age(seconds):
     if seconds < 3600:
         return f"{seconds / 60:.0f} min"
     return f"{seconds / 3600:.1f} h"
+
+
+def history_chart_html(token, agent_port):
+    """Grafico SVG della cronologia di oggi (dati dall'agente di sessione)."""
+    hist = fetch_session_history(token, agent_port)
+    if hist is None:
+        return '<p style="color:#777">grafico non disponibile (agente di sessione non attivo)</p>'
+    try:
+        return winhist.render_svg(hist)
+    except Exception:
+        return '<p style="color:#777">grafico non disponibile</p>'
 
 
 def render_html(status, token=None, agent_port=AGENT_PORT):
@@ -530,6 +561,8 @@ def render_html(status, token=None, agent_port=AGENT_PORT):
             act_cls="bad" if inp.get("any_recent") else "ok",
             n_windows=len(windows),
             windows_rows="".join(rows) or "<tr><td colspan=3>nessuna finestra visibile</td></tr>",
+            legend=winhist.LEGEND_HTML,
+            chart=history_chart_html(token, agent_port),
         )
     else:
         section = SESSION_NOTE.format(agent_port=agent_port)

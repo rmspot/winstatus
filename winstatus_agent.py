@@ -22,6 +22,8 @@ from ctypes import wintypes
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import winstatus_history as winhist
+
 LID_GUID = "{BA3E0F4D-B817-4094-A2D1-D56379E6A0F3}"          # GUID_LIDSWITCH_STATE_CHANGE
 DISPLAY_GUID = "{6FE69556-704A-47A0-8F24-C28D936FDA47}"       # GUID_CONSOLE_DISPLAY_STATE
 
@@ -42,7 +44,7 @@ KEY_WINDOW_S = 5.0
 ACTIVE_WINDOW_S = 5.0
 RESUME_SETTLE_S = 10.0  # finestra di assestamento post-riprendi per eventi stale
 
-VERSION = "2.6"  # visibile in JSON e HTML: serve a verificare la versione deployata
+VERSION = "2.7"  # visibile in JSON e HTML: serve a verificare la versione deployata
 
 # Una sola porta 8451 per la macchina, ma un agente per sessione utente:
 # serve solo l'agente della sessione attiva sulla console (cambio utente rapido).
@@ -65,6 +67,12 @@ class State:
         self.last_mouse_ms = None
         self.settle = None        # eventi trattenuti durante l'assestamento post-riprendi
         self.settle_until = 0.0   # scadenza (time.monotonic) della finestra di assestamento
+        # cronologia applicazioni del giorno (grafico timeline)
+        self.history = winhist.History()
+        self.history_dirty = False
+        base = os.environ.get("LOCALAPPDATA", os.path.expanduser("~"))
+        self.history_path = os.path.join(base, "winstatus-agent", "history.json")
+        self.history.load(self.history_path)
         self._load()
 
     @property
@@ -500,6 +508,30 @@ def enumerate_windows(hide_titles=False):
     return rows
 
 
+def history_thread(state):
+    """Campiona le finestre ogni SAMPLE_S e registra la cronologia del giorno.
+    Gira sempre, indipendentemente dalle pagine visualizzate; si ferma quando
+    la sessione è bloccata o non è quella attiva (buchi onesti nel grafico).
+    Salvataggio su disco ogni 30 s se ci sono novità."""
+    last_save = 0.0
+    while True:
+        time.sleep(winhist.SAMPLE_S)
+        try:
+            if not CONSOLE_ACTIVE.is_set() or session_locked():
+                continue
+            windows = enumerate_windows(HIDE_TITLES)
+            with state.lock:
+                state.history.record(time.time(), winhist.best_states(windows))
+                state.history_dirty = True
+            if time.time() - last_save >= 30.0:
+                with state.lock:
+                    state.history.save(state.history_path)
+                    state.history_dirty = False
+                last_save = time.time()
+        except Exception:
+            agent_log(f"ECCEZIONE in history_thread:\n{traceback.format_exc()}")
+
+
 def settle_watcher_thread(state):
     """Chiude la finestra di assestamento post-riprendi e applica la decisione."""
     while True:
@@ -792,6 +824,9 @@ title{{}}
 <tr><td>In primo piano</td><td class="focus">{focused}</td></tr></table>
 <h2>Finestre aperte ({n_windows})</h2>
 <table>{windows_rows}</table>
+<h2>Attività di oggi (dalla mezzanotte)</h2>
+{legend}
+{chart}
 <p style="color:#777">Aggiornamento automatico ogni 2 s &middot; {ts} &middot; versione agente: {version}</p>
 </body></html>"""
 
@@ -851,9 +886,20 @@ def render_html(status):
         focused=focused_txt,
         n_windows=len(windows),
         windows_rows="".join(rows) or "<tr><td colspan=3>nessuna finestra</td></tr>",
+        legend=winhist.LEGEND_HTML,
+        chart=history_chart_html(),
         ts=status["timestamp"],
         version=status.get("version", "?"),
     )
+
+
+def history_chart_html():
+    """Grafico SVG della cronologia di oggi (barre per applicazione)."""
+    try:
+        data = STATE.history.to_dict(time.time())
+        return winhist.render_svg(data)
+    except Exception:
+        return '<p style="color:#777">grafico non disponibile</p>'
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -871,9 +917,19 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_error(403)
                 return
 
+        path = self.path.split("?")[0]
+        if path == "/history":
+            with STATE.lock:
+                data = STATE.history.to_dict(time.time())
+            body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         status = build_status(STATE)
         body = json.dumps(status, ensure_ascii=False).encode("utf-8")
-        path = self.path.split("?")[0]
         if path == "/status" or self.headers.get("Accept", "").startswith("application/json"):
             ctype = "application/json; charset=utf-8"
         else:
@@ -918,6 +974,7 @@ def main():
     threading.Thread(target=safe_thread(console_watcher_thread, "console_watcher"), args=(STATE,), daemon=True).start()
     threading.Thread(target=safe_thread(discovery_thread, "discovery"), args=(args.port,), daemon=True).start()
     threading.Thread(target=safe_thread(settle_watcher_thread, "settle"), args=(STATE,), daemon=True).start()
+    threading.Thread(target=safe_thread(history_thread, "history"), args=(STATE,), daemon=True).start()
 
     Handler.token = args.token
     threading.Thread(target=safe_thread(http_lifecycle_thread, "http_lifecycle"), args=(args.port,), daemon=True).start()
