@@ -103,8 +103,13 @@ L'agente di sessione **campiona le finestre ogni 2 s**, indipendentemente dal
 fatto che qualcuno stia guardando la pagina, e mantiene la cronologia degli
 **ultimi 30 giorni**: una riga per applicazione (ordinate per uso totale del
 giorno), barre colorate per stato (focus = verde, fullscreen = teal,
-ingrandita = blu, finestra = grigio-blu, ridotta a icona = grigio scuro),
-ascisse dalla mezzanotte (a "ora" per il giorno corrente, a mezzanotte per i
+ingrandita = blu, finestra = grigio-blu, ridotta a icona = grigio scuro,
+**attività di mouse/tastiera = rosso**: riga "Mouse/Tastiera" con segmenti
+rossi negli istanti con input recente, cioè idle ≤ 5 s). A **destra di ogni
+riga** i totali del giorno per stato (colorati), e **sotto il grafico** la
+tabella dei **totali complessivi** per stato con il fuso orario del PC
+monitorato (tutti gli orari del grafico sono nel fuso del PC monitorato).
+Ascisse dalla mezzanotte (a "ora" per il giorno corrente, a mezzanotte per i
 giorni passati). Sopra il grafico i **link dei giorni disponibili**
 (`?day=AAAA-MM-GG` — la scelta resta attiva anche con l'auto-refresh ogni 2 s).
 Passando il mouse su una barra compare l'intervallo esatto. I dati sono

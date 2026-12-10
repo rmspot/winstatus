@@ -24,13 +24,15 @@ MAX_DAYS = 30         # giorni di cronologia conservati
 MAX_ROWS = 25         # righe mostrate nel grafico (le più usate)
 DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
-STATE_RANK = {"focused": 4, "fullscreen": 3, "maximized": 2, "normal": 1, "minimized": 0}
+STATE_RANK = {"focused": 4, "fullscreen": 3, "maximized": 2, "normal": 1, "minimized": 0,
+              "active": 5}
 STATE_COLORS = {
     "focused": "#7C6",      # verde
     "fullscreen": "#4bc",   # teal
     "maximized": "#68f",    # blu
     "normal": "#89b",       # grigio-blu
     "minimized": "#555",    # grigio scuro
+    "active": "#e55",       # rosso: attività di mouse/tastiera
 }
 STATE_IT = {
     "focused": "con focus",
@@ -38,7 +40,9 @@ STATE_IT = {
     "maximized": "ingrandita",
     "normal": "finestra",
     "minimized": "ridotta a icona",
+    "active": "mouse/tastiera",
 }
+INPUT_ROW_LABEL = "Mouse/Tastiera"
 
 
 def midnight_epoch(now=None):
@@ -190,7 +194,47 @@ def _hhmm(t):
     return f"{lt.tm_hour:02d}:{lt.tm_min:02d}"
 
 
-def render_svg(hist, width=740):
+def fmt_dur(seconds):
+    """Durata compatta: 45s, 12m, 2h05, 1g 3h."""
+    s = int(seconds)
+    if s < 60:
+        return f"{s}s"
+    if s < 3600:
+        return f"{s // 60}m"
+    if s < 86400:
+        return f"{s // 3600}h{s % 3600 // 60:02d}"
+    return f"{s // 86400}g {s % 86400 // 3600}h"
+
+
+def _state_totals(segments):
+    """{stato: secondi totali} dai segmenti di un'app."""
+    tot = {}
+    for s, e, st in segments:
+        tot[st] = tot.get(st, 0) + max(0.0, e - s)
+    return tot
+
+
+def totals_html(hist):
+    """Tabella dei totali del giorno per stato + fuso orario del PC."""
+    per_state = {}
+    for app in hist.get("apps", []):
+        for st, secs in _state_totals(app["segments"]).items():
+            per_state[st] = per_state.get(st, 0) + secs
+    if not per_state:
+        return ""
+    rows = "".join(
+        f'<tr><td><span style="color:{STATE_COLORS.get(st, "#777")};">&#9632;</span> '
+        f'{html.escape(STATE_IT.get(st, st))}</td><td style="text-align:right">{fmt_dur(secs)}</td></tr>'
+        for st, secs in sorted(per_state.items(), key=lambda kv: -kv[1])
+    )
+    tz = time.strftime("%Z") or "ora locale"
+    return (f'<h3 style="margin-bottom:4px">Totali del giorno ({html.escape(hist.get("date", ""))})</h3>'
+            f'<table>{rows}</table>'
+            f'<p style="color:#777;font-size:11px;margin:4px 0">Orario nel fuso del PC monitorato: '
+            f'{html.escape(tz)}</p>')
+
+
+def render_svg(hist, width=880):
     """Grafico SVG: righe = applicazioni, barre = segmenti colorati per stato.
 
     Ascisse: da mezzanotte a fine periodo (ora per oggi, 24:00 per gli altri
@@ -199,7 +243,8 @@ def render_svg(hist, width=740):
     m0, now = hist.get("from", 0), hist.get("to", time.time())
     span = max(now - m0, 120.0)
     label_w = 140
-    chart_w = width - label_w - 12
+    totals_w = 190
+    chart_w = width - label_w - totals_w - 12
     apps = hist.get("apps", [])[:MAX_ROWS]
     row_h, gap, top = 14, 3, 34
     height = top + max(len(apps), 1) * (row_h + gap) + 20
@@ -236,6 +281,19 @@ def render_svg(hist, width=740):
             tip = f'{html.escape(app["exe"])}  {_hhmm(s)}\u2013{_hhmm(e)}  ({STATE_IT.get(st, st)})'
             out.append(f'<rect x="{x1:.1f}" y="{y}" width="{x2 - x1:.1f}" height="{row_h}" '
                        f'fill="{color}" rx="1"><title>{tip}</title></rect>')
+        # totali per stato a destra della riga (solo stati effettivamente presenti)
+        tot = _state_totals(app["segments"])
+        if tot:
+            tx = label_w + chart_w + 10
+            parts = [f'<text x="{tx}" y="{y + 11}" font-size="11">']
+            first = True
+            for st, secs in sorted(tot.items(), key=lambda kv: -kv[1]):
+                sep = "" if first else ' <tspan fill="#666">&#183;</tspan> '
+                first = False
+                color = STATE_COLORS.get(st, "#777")
+                parts.append(f'{sep}<tspan fill="{color}">{fmt_dur(secs)}</tspan>')
+            parts.append("</text>")
+            out.append("".join(parts))
 
     if not apps:
         out.append(f'<text x="{label_w}" y="{top + 8}" fill="#777" font-size="12">'
@@ -270,10 +328,10 @@ def day_nav_html(hist, current=None):
 
 
 def chart_section_html(hist, day=None):
-    """Sezione completa del grafico: navigazione giorni + legenda + SVG."""
+    """Sezione completa del grafico: navigazione giorni + SVG + totali."""
     if hist is None:
         return '<p style="color:#777">grafico non disponibile</p>'
     try:
-        return day_nav_html(hist, day) + LEGEND_HTML + render_svg(hist)
+        return day_nav_html(hist, day) + LEGEND_HTML + render_svg(hist) + totals_html(hist)
     except Exception:
         return '<p style="color:#777">grafico non disponibile</p>'

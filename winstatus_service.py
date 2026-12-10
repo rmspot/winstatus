@@ -34,7 +34,7 @@ MONITOR_GUID = "{02731015-4510-4526-99E6-E5A17EBD1AEA}"       # GUID_MONITOR_POW
 RESUME_SETTLE_S = 10.0  # finestra di assestamento post-riprendi per eventi stale
 AGENT_PORT = 8451       # porta dell'agente di sessione (query locale per HTML/JSON completi)
 
-VERSION = "2.8"  # visibile in JSON e HTML: serve a verificare la versione deployata
+VERSION = "2.9"  # visibile in JSON e HTML: serve a verificare la versione deployata
 
 LAST_SESSION_USER = None  # per loggare i cambi utente
 
@@ -433,7 +433,7 @@ HTML_PAGE = """<!DOCTYPE html>
 <meta http-equiv="refresh" content="2">
 <title>Stato laptop (servizio di sistema)</title>
 <style>
-body{{font-family:Segoe UI,sans-serif;background:#111;color:#eee;max-width:480px;margin:40px auto}}
+body{{font-family:Segoe UI,sans-serif;background:#111;color:#eee;max-width:940px;margin:40px auto}}
 h1{{font-size:1.2em}} td{{padding:6px 14px}} tr:nth-child(odd){{background:#1c1c1c}}
 .ok{{color:#7C6}} .bad{{color:#e66}} .mid{{color:#ec6}}
 </style></head><body>
@@ -457,8 +457,7 @@ SESSION_SECTION = """
 </table>
 <h2>Applicazioni attive ({n_windows})</h2>
 <table>{windows_rows}</table>
-<h2>Attività di oggi (dalla mezzanotte)</h2>
-{legend}
+<h2>Attività (per giorno, dalla mezzanotte)</h2>
 {chart}"""
 
 SESSION_NOTE = ("\n<p style=\"color:#777\">Input e applicazioni non disponibili: agente di sessione "
@@ -563,7 +562,6 @@ def render_html(status, token=None, agent_port=AGENT_PORT, day=None):
             act_cls="bad" if inp.get("any_recent") else "ok",
             n_windows=len(windows),
             windows_rows="".join(rows) or "<tr><td colspan=3>nessuna finestra visibile</td></tr>",
-            legend=winhist.LEGEND_HTML,
             chart=history_chart_html(token, agent_port, day),
         )
     else:

@@ -44,7 +44,7 @@ KEY_WINDOW_S = 5.0
 ACTIVE_WINDOW_S = 5.0
 RESUME_SETTLE_S = 10.0  # finestra di assestamento post-riprendi per eventi stale
 
-VERSION = "2.8"  # visibile in JSON e HTML: serve a verificare la versione deployata
+VERSION = "2.9"  # visibile in JSON e HTML: serve a verificare la versione deployata
 
 # Una sola porta 8451 per la macchina, ma un agente per sessione utente:
 # serve solo l'agente della sessione attiva sulla console (cambio utente rapido).
@@ -520,8 +520,13 @@ def history_thread(state):
             if not CONSOLE_ACTIVE.is_set() or session_locked():
                 continue
             windows = enumerate_windows(HIDE_TITLES)
+            app_states = winhist.best_states(windows)
+            idle = last_input_age_s()
+            if idle is not None and idle <= ACTIVE_WINDOW_S:
+                # attività di mouse/tastiera negli ultimi 5 s: riga rossa nel grafico
+                app_states[winhist.INPUT_ROW_LABEL] = "active"
             with state.lock:
-                state.history.record(time.time(), winhist.best_states(windows))
+                state.history.record(time.time(), app_states)
                 state.history_dirty = True
             if time.time() - last_save >= 30.0:
                 with state.lock:
@@ -808,7 +813,7 @@ HTML_PAGE = """<!DOCTYPE html>
 <meta http-equiv="refresh" content="2">
 <title>Stato laptop</title>
 <style>
-body{{font-family:Segoe UI,sans-serif;background:#111;color:#eee;max-width:760px;margin:40px auto}}
+body{{font-family:Segoe UI,sans-serif;background:#111;color:#eee;max-width:940px;margin:40px auto}}
 h1{{font-size:1.2em}} h2{{font-size:1em;margin-top:24px}} td{{padding:6px 14px}} tr:nth-child(odd){{background:#1c1c1c}}
 .ok{{color:#7C6}} .bad{{color:#e66}} .mid{{color:#ec6}} .focus{{color:#7C6;font-weight:bold}}
 title{{}}
