@@ -34,7 +34,7 @@ MONITOR_GUID = "{02731015-4510-4526-99E6-E5A17EBD1AEA}"       # GUID_MONITOR_POW
 RESUME_SETTLE_S = 10.0  # finestra di assestamento post-riprendi per eventi stale
 AGENT_PORT = 8451       # porta dell'agente di sessione (query locale per HTML/JSON completi)
 
-VERSION = "2.7"  # visibile in JSON e HTML: serve a verificare la versione deployata
+VERSION = "2.8"  # visibile in JSON e HTML: serve a verificare la versione deployata
 
 LAST_SESSION_USER = None  # per loggare i cambi utente
 
@@ -496,11 +496,16 @@ def fetch_session_agent(token, agent_port=AGENT_PORT, timeout=0.8):
     return data
 
 
-def fetch_session_history(token, agent_port=AGENT_PORT, timeout=0.8):
-    """Cronologia del giorno dall'agente di sessione (per il grafico)."""
+def fetch_session_history(token, agent_port=AGENT_PORT, day=None, timeout=0.8):
+    """Cronologia di un giorno dall'agente di sessione (per il grafico)."""
     url = f"http://127.0.0.1:{agent_port}/history"
+    params = []
     if token:
-        url += "?token=" + urllib.parse.quote(token)
+        params.append("token=" + urllib.parse.quote(token))
+    if day:
+        params.append("day=" + urllib.parse.quote(day))
+    if params:
+        url += "?" + "&".join(params)
     try:
         with urllib.request.urlopen(url, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8"))
@@ -523,18 +528,15 @@ def fmt_age(seconds):
     return f"{seconds / 3600:.1f} h"
 
 
-def history_chart_html(token, agent_port):
-    """Grafico SVG della cronologia di oggi (dati dall'agente di sessione)."""
-    hist = fetch_session_history(token, agent_port)
+def history_chart_html(token, agent_port, day=None):
+    """Grafico SVG della cronologia (dati dall'agente di sessione) + scelta giorno."""
+    hist = fetch_session_history(token, agent_port, day)
     if hist is None:
         return '<p style="color:#777">grafico non disponibile (agente di sessione non attivo)</p>'
-    try:
-        return winhist.render_svg(hist)
-    except Exception:
-        return '<p style="color:#777">grafico non disponibile</p>'
+    return winhist.chart_section_html(hist, day)
 
 
-def render_html(status, token=None, agent_port=AGENT_PORT):
+def render_html(status, token=None, agent_port=AGENT_PORT, day=None):
     lid = status["lid"]["closed"]
     display = status["display"]["state"]
     session = fetch_session_agent(token, agent_port)
@@ -562,7 +564,7 @@ def render_html(status, token=None, agent_port=AGENT_PORT):
             n_windows=len(windows),
             windows_rows="".join(rows) or "<tr><td colspan=3>nessuna finestra visibile</td></tr>",
             legend=winhist.LEGEND_HTML,
-            chart=history_chart_html(token, agent_port),
+            chart=history_chart_html(token, agent_port, day),
         )
     else:
         section = SESSION_NOTE.format(agent_port=agent_port)
@@ -601,7 +603,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/status" or self.headers.get("Accept", "").startswith("application/json"):
             ctype = "application/json; charset=utf-8"
         else:
-            body = render_html(status, token=self.token).encode("utf-8")
+            day = None
+            if "?" in self.path:
+                from urllib.parse import parse_qs, urlparse
+                day = parse_qs(urlparse(self.path).query).get("day", [None])[0]
+            body = render_html(status, token=self.token, day=day).encode("utf-8")
             ctype = "text/html; charset=utf-8"
         self.send_response(200)
         self.send_header("Content-Type", ctype)

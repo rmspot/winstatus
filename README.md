@@ -97,20 +97,23 @@ Pagine web (aggiornamento ogni 2 s):
 - `http://IP:8451/` — pagina dell'agente di sessione: stessi dati (input,
   utente, applicazioni, grafico); esiste solo dopo l'accesso utente.
 
-## Grafico "Attività di oggi"
+## Grafico "Attività" (ultimi 30 giorni)
 
 L'agente di sessione **campiona le finestre ogni 2 s**, indipendentemente dal
-fatto che qualcuno stia guardando la pagina, e mantiene la cronologia del
-giorno corrente: una riga per applicazione (ordinate per uso totale), barre
-colorate per stato (focus = verde, fullscreen = teal, ingrandita = blu,
-finestra = grigio-blu, ridotta a icona = grigio scuro), ascisse dalla
-mezzanotte all'istante corrente. Passando il mouse su una barra compare
-l'intervallo esatto. I dati sono salvati in
-`%LOCALAPPDATA%\winstatus-agent\history.json` (ogni ~30 s) e sopravvivono ai
-riavvii dell'agente; alla mezzanotte la cronologia riparte da zero. Non viene
-registrato nulla mentre la sessione è bloccata o non è quella attiva
-(cambio utente): nel grafico compaiono solo buchi. Il JSON completo è su
-`http://IP:8451/history`.
+fatto che qualcuno stia guardando la pagina, e mantiene la cronologia degli
+**ultimi 30 giorni**: una riga per applicazione (ordinate per uso totale del
+giorno), barre colorate per stato (focus = verde, fullscreen = teal,
+ingrandita = blu, finestra = grigio-blu, ridotta a icona = grigio scuro),
+ascisse dalla mezzanotte (a "ora" per il giorno corrente, a mezzanotte per i
+giorni passati). Sopra il grafico i **link dei giorni disponibili**
+(`?day=AAAA-MM-GG` — la scelta resta attiva anche con l'auto-refresh ogni 2 s).
+Passando il mouse su una barra compare l'intervallo esatto. I dati sono
+salvati in `%LOCALAPPDATA%\winstatus-agent\history.json` (ogni ~30 s) e
+sopravvivono ai riavvii dell'agente; oltre 30 giorni i più vecchi vengono
+eliminati al salvataggio. Non viene registrato nulla mentre la sessione è
+bloccata o non è quella attiva (cambio utente): nel grafico compaiono solo
+buchi. Il JSON completo è su `http://IP:8451/history` (giorno corrente) o
+`http://IP:8451/history?day=AAAA-MM-GG`.
 
 ## Note importanti
 

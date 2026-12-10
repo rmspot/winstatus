@@ -1,4 +1,4 @@
-"""Cronologia per-applicazione del giorno + grafico SVG timeline.
+"""Cronologia per-applicazione multiplo-giorni + grafico SVG timeline.
 
 Usato da winstatus_agent.py (registrazione campioni + endpoint /history +
 grafico nella pagina 8451) e da winstatus_service.py (grafico nella pagina
@@ -6,19 +6,23 @@ grafico nella pagina 8451) e da winstatus_service.py (grafico nella pagina
 nell'agente, il modulo si limita a fondere i campioni in segmenti e a
 disegnare il grafico.
 
-Modello dati:
-    apps[exe] = {"segments": [[inizio_epoch, fine_epoch, stato], ...]}
+Modello in memoria:
+    days["YYYY-MM-DD"][exe] = [[inizio_epoch, fine_epoch, stato], ...]
 stato: "focused" | "fullscreen" | "maximized" | "normal" | "minimized"
 """
 
 import html
+import json
+import re
 import time
 
 SAMPLE_S = 2.0        # cadenza di campionamento delle finestre
 GAP_S = 6.0           # gap massimo per fondere due campioni consecutivi
-MAX_APPS = 40         # applicazioni tenute in cronologia
+MAX_APPS = 40         # applicazioni tenute per giorno
 MAX_SEGMENTS = 4000   # segmenti massimi per applicazione
+MAX_DAYS = 30         # giorni di cronologia conservati
 MAX_ROWS = 25         # righe mostrate nel grafico (le più usate)
+DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 STATE_RANK = {"focused": 4, "fullscreen": 3, "maximized": 2, "normal": 1, "minimized": 0}
 STATE_COLORS = {
@@ -44,6 +48,20 @@ def midnight_epoch(now=None):
     return time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))
 
 
+def day_midnight(day):
+    """Epoch della mezzanotte locale del giorno 'YYYY-MM-DD' (None se invalido)."""
+    if not DAY_RE.match(day or ""):
+        return None
+    try:
+        return time.mktime(time.strptime(day + " 00:00", "%Y-%m-%d %H:%M"))
+    except ValueError:
+        return None
+
+
+def valid_day(day):
+    return day if (day and DAY_RE.match(day)) else None
+
+
 def best_states(windows):
     """Da una lista di finestre ({exe, state, ...}) al miglior stato per exe."""
     best = {}
@@ -57,24 +75,28 @@ def best_states(windows):
 
 
 class History:
-    """Cronologia del giorno corrente: si azzera alla mezzanotte."""
+    """Cronologia degli ultimi MAX_DAYS giorni; registra nel giorno corrente."""
 
     def __init__(self):
-        self.today = time.strftime("%Y-%m-%d")
-        self.apps = {}
+        self.days = {}  # "YYYY-MM-DD" -> {exe: [[s, e, stato], ...]}
+        self._today = time.strftime("%Y-%m-%d")
+
+    @property
+    def today(self):
+        return self._today
+
+    def available_days(self):
+        return sorted(self.days.keys())
 
     def record(self, now, app_states):
         """Registra i campioni {exe: stato} osservati all'istante `now`."""
         today = time.strftime("%Y-%m-%d", time.localtime(now))
-        if today != self.today:
-            self.today = today
-            self.apps = {}
-        for exe in list(self.apps.keys()):
-            if len(self.apps) > MAX_APPS and exe not in app_states:
-                del self.apps[exe]  # applicazioni non più presenti escono al prossimo giro
+        if today != self._today:
+            self._today = today
+            self._prune()
+        day = self.days.setdefault(today, {})
         for exe, state in app_states.items():
-            entry = self.apps.setdefault(exe, {"segments": []})
-            segs = entry["segments"]
+            segs = day.setdefault(exe, [])
             if segs and segs[-1][2] == state and now - segs[-1][1] <= GAP_S:
                 segs[-1][1] = now
             else:
@@ -82,49 +104,85 @@ class History:
                 if len(segs) > MAX_SEGMENTS:
                     del segs[0]
         # ricentra: le app con più tempo restano, il surplus esce gradualmente
-        if len(self.apps) > MAX_APPS:
-            ranked = sorted(self.apps.items(),
-                            key=lambda kv: -sum(s[1] - s[0] for s in kv[1]["segments"]))
-            self.apps = dict(ranked[:MAX_APPS])
+        if len(day) > MAX_APPS:
+            ranked = sorted(day.items(),
+                            key=lambda kv: -sum(s[1] - s[0] for s in kv[1]))
+            self.days[today] = dict(ranked[:MAX_APPS])
 
-    def to_dict(self, now):
-        """Snapshot per /history e per il grafico (solo segmenti di oggi)."""
-        m0 = midnight_epoch(now)
+    def _prune(self):
+        """Tiene gli ultimi MAX_DAYS giorni (e scarta i giorni vuoti)."""
+        days = self.available_days()
+        for d in days:
+            if not self.days[d] and d != self._today:
+                del self.days[d]
+        days = self.available_days()
+        for d in days[:-MAX_DAYS] if len(days) > MAX_DAYS else []:
+            del self.days[d]
+
+    def day_dict(self, now, day=None):
+        """Snapshot del giorno richiesto (default: oggi) per /history e il grafico.
+
+        Oggi: asse temporale da mezzanotte a ora. Giorni passati: giornata intera.
+        """
+        day = valid_day(day) or self._today
+        m0 = midnight_epoch(now) if day == self._today else (day_midnight(day) or midnight_epoch(now))
+        end = now if day == self._today else m0 + 86400
         apps = []
-        for exe, entry in self.apps.items():
-            segs = [s for s in entry["segments"] if s[1] >= m0]
-            if not segs:
+        for exe, segs in self.days.get(day, {}).items():
+            visible = [s for s in segs if s[1] >= m0 and s[0] <= end]
+            if not visible:
                 continue
-            total = sum(s[1] - s[0] for s in segs)
+            total = sum(s[1] - s[0] for s in visible)
             apps.append({
                 "exe": exe,
-                "segments": [[round(s[0], 1), round(s[1], 1), s[2]] for s in segs],
+                "segments": [[round(s[0], 1), round(s[1], 1), s[2]] for s in visible],
                 "total_s": round(total, 1),
             })
         apps.sort(key=lambda a: -a["total_s"])
-        return {"date": self.today, "from": round(m0, 1), "to": round(now, 1), "apps": apps}
+        return {"date": day, "available_days": self.available_days(),
+                "from": round(m0, 1), "to": round(end, 1), "apps": apps}
+
+    # compatibilità col nome usato nelle prime versioni
+    def to_dict(self, now):
+        return self.day_dict(now)
 
     def save(self, path):
-        import json
+        self._prune()
         try:
             with open(path, "w", encoding="utf-8") as fh:
-                json.dump({"date": self.today, "apps": self.apps}, fh)
+                json.dump({"version": 2, "days": self.days}, fh)
             return True
         except OSError:
             return False
 
     def load(self, path):
-        """Ricarica la cronologia solo se è del giorno corrente."""
-        import json
+        """Carica la cronologia (nuovo formato multi-giorno; accetta anche il
+        vecchio formato a giorno singolo)."""
         try:
             with open(path, "r", encoding="utf-8") as fh:
                 data = json.load(fh)
-            if data.get("date") == self.today and isinstance(data.get("apps"), dict):
-                self.apps = data["apps"]
-                return True
         except (OSError, ValueError):
-            pass
-        return False
+            return False
+        days = data.get("days") if isinstance(data, dict) else None
+        if days is None and isinstance(data, dict) and isinstance(data.get("apps"), dict):
+            # vecchio formato: {"date": ..., "apps": {exe: {"segments": [...]}}}
+            apps = {}
+            for exe, entry in data["apps"].items():
+                segs = (entry or {}).get("segments") if isinstance(entry, dict) else None
+                if segs:
+                    apps[exe] = [list(s) for s in segs]
+            days = {data.get("date", self._today): apps} if apps else {}
+        if not isinstance(days, dict):
+            return False
+        clean = {}
+        for d, day_apps in days.items():
+            if not DAY_RE.match(str(d)) or not isinstance(day_apps, dict):
+                continue
+            clean[d] = {str(exe): [list(s) for s in segs if isinstance(s, (list, tuple)) and len(s) >= 3]
+                        for exe, segs in day_apps.items() if isinstance(segs, list)}
+        self.days = clean
+        self._prune()
+        return True
 
 
 def _hhmm(t):
@@ -132,13 +190,13 @@ def _hhmm(t):
     return f"{lt.tm_hour:02d}:{lt.tm_min:02d}"
 
 
-def render_svg(hist, width=740, now=None):
+def render_svg(hist, width=740):
     """Grafico SVG: righe = applicazioni, barre = segmenti colorati per stato.
 
-    Ascisse: dalla mezzanotte al momento corrente. Pure string, nessuna JS.
+    Ascisse: da mezzanotte a fine periodo (ora per oggi, 24:00 per gli altri
+    giorni). Pure string, nessun JavaScript.
     """
-    now = time.time() if now is None else now
-    m0 = midnight_epoch(now)
+    m0, now = hist.get("from", 0), hist.get("to", time.time())
     span = max(now - m0, 120.0)
     label_w = 140
     chart_w = width - label_w - 12
@@ -162,9 +220,11 @@ def render_svg(hist, width=740, now=None):
         out.append(f'<text x="{xx:.1f}" y="{top-10}" fill="#888" font-size="10" text-anchor="middle">'
                    f'{lt.tm_hour:02d}</text>')
         t += step_h * 3600
-    # linea "adesso"
-    out.append(f'<line x1="{x(now):.1f}" y1="{top-6}" x2="{x(now):.1f}" y2="{height-16}" stroke="#e66" stroke-dasharray="3,3"/>')
-    out.append(f'<text x="{x(now)+4:.1f}" y="{top-10}" fill="#e66" font-size="10">ora</text>')
+    # linea "adesso" solo per il giorno corrente
+    if span < 86300:
+        out.append(f'<line x1="{x(now):.1f}" y1="{top-6}" x2="{x(now):.1f}" y2="{height-16}" '
+                   f'stroke="#e66" stroke-dasharray="3,3"/>')
+        out.append(f'<text x="{x(now)+4:.1f}" y="{top-10}" fill="#e66" font-size="10">ora</text>')
 
     for i, app in enumerate(apps):
         y = top + i * (row_h + gap)
@@ -179,7 +239,7 @@ def render_svg(hist, width=740, now=None):
 
     if not apps:
         out.append(f'<text x="{label_w}" y="{top + 8}" fill="#777" font-size="12">'
-                   f'nessuna attività registrata oggi</text>')
+                   f'nessuna attività registrata questo giorno</text>')
     out.append("</svg>")
     return "".join(out)
 
@@ -190,3 +250,30 @@ LEGEND_HTML = (
                for s, c in STATE_COLORS.items())
     + "</p>"
 )
+
+
+def day_nav_html(hist, current=None):
+    """Navigazione tra i giorni disponibili: link relativi '?day=YYYY-MM-DD'."""
+    days = hist.get("available_days") or ([hist.get("date")] if hist.get("date") else [])
+    if not days:
+        return ""
+    current = current or hist.get("date")
+    parts = ['<p style="font-size:12px;margin:4px 0">Giorni: ']
+    for d in days:
+        label = f"{d[8:10]}/{d[5:7]}"
+        if d == current:
+            parts.append(f"<b>{label}</b> ")
+        else:
+            parts.append(f'<a href="?day={d}" style="color:#7C6">{label}</a> ')
+    parts.append("</p>")
+    return "".join(parts)
+
+
+def chart_section_html(hist, day=None):
+    """Sezione completa del grafico: navigazione giorni + legenda + SVG."""
+    if hist is None:
+        return '<p style="color:#777">grafico non disponibile</p>'
+    try:
+        return day_nav_html(hist, day) + LEGEND_HTML + render_svg(hist)
+    except Exception:
+        return '<p style="color:#777">grafico non disponibile</p>'

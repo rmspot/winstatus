@@ -44,7 +44,7 @@ KEY_WINDOW_S = 5.0
 ACTIVE_WINDOW_S = 5.0
 RESUME_SETTLE_S = 10.0  # finestra di assestamento post-riprendi per eventi stale
 
-VERSION = "2.7"  # visibile in JSON e HTML: serve a verificare la versione deployata
+VERSION = "2.8"  # visibile in JSON e HTML: serve a verificare la versione deployata
 
 # Una sola porta 8451 per la macchina, ma un agente per sessione utente:
 # serve solo l'agente della sessione attiva sulla console (cambio utente rapido).
@@ -824,8 +824,7 @@ title{{}}
 <tr><td>In primo piano</td><td class="focus">{focused}</td></tr></table>
 <h2>Finestre aperte ({n_windows})</h2>
 <table>{windows_rows}</table>
-<h2>Attività di oggi (dalla mezzanotte)</h2>
-{legend}
+<h2>Attività (dalla mezzanotte del giorno scelto)</h2>
 {chart}
 <p style="color:#777">Aggiornamento automatico ogni 2 s &middot; {ts} &middot; versione agente: {version}</p>
 </body></html>"""
@@ -852,7 +851,7 @@ STATE_IT = {
 }
 
 
-def render_html(status):
+def render_html(status, day=None):
     lid = status["lid"]["closed"]
     display = status["display"]["state"]
     locked = status["session_locked"]
@@ -886,18 +885,18 @@ def render_html(status):
         focused=focused_txt,
         n_windows=len(windows),
         windows_rows="".join(rows) or "<tr><td colspan=3>nessuna finestra</td></tr>",
-        legend=winhist.LEGEND_HTML,
-        chart=history_chart_html(),
+        chart=history_chart_html(day),
         ts=status["timestamp"],
         version=status.get("version", "?"),
     )
 
 
-def history_chart_html():
-    """Grafico SVG della cronologia di oggi (barre per applicazione)."""
+def history_chart_html(day=None):
+    """Grafico SVG della cronologia (barre per applicazione) + scelta giorno."""
     try:
-        data = STATE.history.to_dict(time.time())
-        return winhist.render_svg(data)
+        with STATE.lock:
+            data = STATE.history.day_dict(time.time(), day)
+        return winhist.chart_section_html(data, day)
     except Exception:
         return '<p style="color:#777">grafico non disponibile</p>'
 
@@ -918,9 +917,14 @@ class Handler(BaseHTTPRequestHandler):
                 return
 
         path = self.path.split("?")[0]
+        self.query_day = None
+        if "?" in self.path:
+            from urllib.parse import parse_qs, urlparse
+            self.query_day = winhist.valid_day(
+                parse_qs(urlparse(self.path).query).get("day", [None])[0])
         if path == "/history":
             with STATE.lock:
-                data = STATE.history.to_dict(time.time())
+                data = STATE.history.day_dict(time.time(), self.query_day)
             body = json.dumps(data, ensure_ascii=False).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -933,7 +937,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/status" or self.headers.get("Accept", "").startswith("application/json"):
             ctype = "application/json; charset=utf-8"
         else:
-            body = render_html(status).encode("utf-8")
+            body = render_html(status, day=self.query_day).encode("utf-8")
             ctype = "text/html; charset=utf-8"
         self.send_response(200)
         self.send_header("Content-Type", ctype)
